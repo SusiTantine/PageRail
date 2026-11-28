@@ -1,0 +1,287 @@
+/**
+ * Executor (architecture.md 4.3): runs a CompiledRail in a fresh BrowserContext.
+ * It knows nothing about the Gateway; side-effect bookkeeping happens through ExecControl.
+ */
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { type Browser, type BrowserContext, type Page, chromium, errors } from 'playwright';
+import { type ErrorCode, RailError } from '../errors.js';
+import { paths } from '../paths.js';
+import type { AuthProfile } from '../profiles.js';
+import type { CompiledRail } from '../spec/compile.js';
+import { parseDuration } from '../spec/duration.js';
+import { compileRailRegex } from '../spec/regex.js';
+import { render } from '../spec/template.js';
+import { type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf } from '../spec/types.js';
+import { installDomainLock } from './domain-lock.js';
+import { type StepRuntime, armResponse, checkExpect } from './expect.js';
+import { extractOutput } from './extract.js';
+import { describeLocator, toLocator } from './locator.js';
+
+export interface ExecutorOptions {
+  /** e.g. "msedge" to use the system Edge instead of Playwright's Chromium. */
+  channel?: string;
+  headless?: boolean;
+  /** Save a Playwright trace on failure (default true). */
+  trace?: boolean;
+  tracesDir?: string;
+}
+
+export interface ExecControl {
+  callId: string;
+  /** Absolute execution deadline (epoch ms). */
+  deadline: number;
+  /** Called synchronously right before the first commit step; false = lease lost, abort without acting. */
+  onCommitting(): boolean;
+  onStepDone?(done: number, total: number): void;
+}
+
+export interface ExecInput {
+  rail: CompiledRail;
+  /** Already validated (and defaults filled) by the caller. */
+  params: Record<string, unknown>;
+  profile?: AuthProfile;
+  storageStatePath?: string;
+}
+
+export interface ExecResult {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: { code: ErrorCode; step?: number; detail: string };
+  /** Whether the first commit step was reached (decides side_effect). */
+  committed: boolean;
+  stepsDone: number;
+  blockedRequests: string[];
+  tracePath?: string;
+}
+
+export class Executor {
+  private browser: Browser | undefined;
+  private launching: Promise<Browser> | undefined;
+
+  constructor(private readonly opts: ExecutorOptions = {}) {}
+
+  private async getBrowser(): Promise<Browser> {
+    if (this.browser?.isConnected()) return this.browser;
+    this.launching ??= chromium
+      .launch({ headless: this.opts.headless ?? true, ...(this.opts.channel ? { channel: this.opts.channel } : {}) })
+      .then((b) => {
+        this.browser = b;
+        return b;
+      })
+      .finally(() => {
+        this.launching = undefined;
+      });
+    return this.launching;
+  }
+
+  async close(): Promise<void> {
+    await this.browser?.close().catch(() => {});
+    this.browser = undefined;
+  }
+
+  async run(input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
+    const { rail, params, profile } = input;
+    const doc = rail.doc;
+    const browser = await this.getBrowser();
+    const context: BrowserContext = await browser.newContext({
+      ...(input.storageStatePath ? { storageState: input.storageStatePath } : {}),
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      viewport: { width: 1280, height: 800 },
+      ...(profile?.locale ? { locale: profile.locale } : {}),
+    });
+    const tracing = this.opts.trace ?? true;
+    if (tracing) await context.tracing.start({ screenshots: true, snapshots: true });
+
+    let page: Page | undefined;
+    const lock = await installDomainLock(context, doc.allowed_origins, () => page);
+    page = await context.newPage();
+    const main = page;
+    context.on('page', (p) => {
+      if (p !== main) void p.close().catch(() => {}); // popups are not part of a rail
+    });
+    main.on('dialog', (d) => void d.dismiss().catch(() => {}));
+    const navigations: string[] = [];
+    main.on('framenavigated', (f) => {
+      if (f === main.mainFrame()) navigations.push(f.url());
+    });
+
+    const loginRe = profile?.loginUrlPattern ? compileRailRegex(profile.loginUrlPattern) : null;
+    const result: ExecResult = { ok: false, committed: false, stepsDone: 0, blockedRequests: [] };
+    let currentStep: number | undefined;
+    /** Runs after every action and on every expectation poll, so these conditions win over a generic timeout. */
+    const guard = () => {
+      if (lock.violation) throw new RailError('DOMAIN_BLOCKED', 'main frame tried to navigate outside allowed_origins', currentStep);
+      if (loginRe?.test(main.url())) {
+        throw new RailError('AUTH_EXPIRED', `step ${currentStep ?? '?'}: redirected to the login page`, currentStep);
+      }
+    };
+
+    try {
+      for (const [i, step] of doc.steps.entries()) {
+        if (Date.now() >= ctl.deadline) throw new RailError('TIMEOUT', 'call deadline exceeded', i + 1);
+        const stepMs = step.timeout ? parseDuration(step.timeout) : rail.stepTimeoutMs;
+        const label = `step ${i + 1}${step.description ? ` (${step.description})` : ''}`;
+        currentStep = i + 1;
+
+        if (step.commit && !result.committed) {
+          if (!ctl.onCommitting()) throw new RailError('INTERNAL', `${label}: lease lost before commit; aborted without acting`, i + 1);
+          result.committed = true;
+        }
+
+        const rt: StepRuntime = {
+          page: main,
+          values: params,
+          deadline: Math.min(Date.now() + stepMs, ctl.deadline),
+          navigations,
+          navStart: navigations.length,
+          stepIndex: i + 1,
+          label,
+          guard,
+        };
+        await runStep(rt, step, doc.allowed_origins);
+        guard();
+        result.stepsDone = i + 1;
+        ctl.onStepDone?.(i + 1, doc.steps.length);
+      }
+
+      const data = await extractOutput(
+        { page: main, values: params, waitMs: Math.max(0, Math.min(rail.stepTimeoutMs, ctl.deadline - Date.now())) },
+        doc.output ?? {},
+      );
+      guard();
+      if (!rail.validateOutput(data)) {
+        throw new RailError('OUTPUT_INVALID', 'extracted data does not match the output schema');
+      }
+      result.ok = true;
+      result.data = data;
+    } catch (e) {
+      const err = toRailError(e, lock.violation !== null);
+      result.error = { code: err.code, detail: err.message, ...(err.step !== undefined ? { step: err.step } : {}) };
+    } finally {
+      result.blockedRequests = [...lock.blockedOrigins];
+      if (tracing) {
+        if (!result.ok) {
+          const dir = this.opts.tracesDir ?? paths.tracesDir();
+          mkdirSync(dir, { recursive: true });
+          result.tracePath = join(dir, `${ctl.callId}.zip`);
+          await context.tracing.stop({ path: result.tracePath }).catch(() => delete result.tracePath);
+        } else {
+          await context.tracing.stop().catch(() => {});
+        }
+      }
+      await context.close().catch(() => {});
+    }
+    return result;
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+async function runStep(rt: StepRuntime, step: Step, allowedOrigins: readonly string[]): Promise<void> {
+  const action = actionOf(step);
+  const s = step as unknown as Record<string, unknown>;
+  const { page, values } = rt;
+  const timeout = () => Math.max(1, rt.deadline - Date.now());
+  const lit = (x: string) => render(x, values, 'literal');
+  const loc = (l: Locator) => toLocator(page, l, values);
+
+  if (action === 'assert') {
+    await checkExpect(rt, s.assert as Expect, false);
+    if (step.expect) await checkExpect(rt, step.expect, false);
+    return;
+  }
+  if (action === 'wait_for') {
+    const w = s.wait_for as { visible?: Locator; hidden?: Locator; url_matches?: string };
+    const exp: Expect = {};
+    if (w.visible) exp.visible = w.visible;
+    if (w.hidden) exp.hidden = w.hidden;
+    if (w.url_matches !== undefined) exp.url_matches = w.url_matches;
+    await checkExpect(rt, exp, false);
+    if (step.expect) await checkExpect(rt, step.expect, false);
+    return;
+  }
+
+  const checkResponse = NON_ACTION_KEYS.includes(action) ? null : armResponse(rt, step.expect);
+  // the action value is a Locator for locator actions (fill, click, …), a string/boolean for goto/go_back/reload
+  const target = typeof s[action] === 'object' && s[action] !== null ? (s[action] as Locator) : undefined;
+  try {
+    switch (action) {
+      case 'goto': {
+        const url = new URL(render(s.goto as string, values, 'url'), allowedOrigins[0]);
+        if (!allowedOrigins.includes(url.origin)) throw new RailError('DOMAIN_BLOCKED', `${rt.label}: goto target is outside allowed_origins`, rt.stepIndex);
+        await page.goto(url.href, { timeout: timeout(), waitUntil: 'load' });
+        break;
+      }
+      case 'go_back':
+        await page.goBack({ timeout: timeout() });
+        break;
+      case 'reload':
+        await page.reload({ timeout: timeout() });
+        break;
+      case 'fill':
+        await loc(s.fill as Locator).fill(lit(s.value as string), { timeout: timeout() });
+        break;
+      case 'select':
+        await loc(s.select as Locator).selectOption({ label: lit(s.option as string) }, { timeout: timeout() });
+        break;
+      case 'check':
+        await loc(s.check as Locator).check({ timeout: timeout() });
+        break;
+      case 'uncheck':
+        await loc(s.uncheck as Locator).uncheck({ timeout: timeout() });
+        break;
+      case 'click':
+        await loc(s.click as Locator).click({ timeout: timeout() });
+        break;
+      case 'dblclick':
+        await loc(s.dblclick as Locator).dblclick({ timeout: timeout() });
+        break;
+      case 'hover':
+        await loc(s.hover as Locator).hover({ timeout: timeout() });
+        break;
+      case 'clear':
+        await loc(s.clear as Locator).clear({ timeout: timeout() });
+        break;
+      case 'press':
+        await loc(s.press as Locator).press(s.key as string, { timeout: timeout() });
+        break;
+      case 'custom':
+        throw new RailError('INTERNAL', `${rt.label}: custom actions are not available in this build`, rt.stepIndex);
+    }
+  } catch (e) {
+    if (e instanceof RailError) throw e;
+    rt.guard();
+    throw mapActionError(e, rt, target);
+  }
+  rt.guard(); // domain violation / login redirect take precedence over expectations
+  if (checkResponse) await checkResponse();
+  if (step.expect) await checkExpect(rt, step.expect, true);
+}
+
+function mapActionError(e: unknown, rt: StepRuntime, target: Locator | undefined): RailError {
+  const msg = (e as Error)?.message ?? '';
+  const what = target ? describeLocator(target) : 'action';
+  if (/strict mode violation/i.test(msg)) {
+    return new RailError('LOCATOR_AMBIGUOUS', `${rt.label}: ${what} matched more than one element`, rt.stepIndex);
+  }
+  if (/ERR_BLOCKED_BY_CLIENT/.test(msg)) {
+    return new RailError('DOMAIN_BLOCKED', `${rt.label}: navigation blocked by the domain lock`, rt.stepIndex);
+  }
+  if (e instanceof errors.TimeoutError) {
+    return target
+      ? new RailError('LOCATOR_NOT_FOUND', `${rt.label}: ${what} not found or not actionable in time`, rt.stepIndex)
+      : new RailError('TIMEOUT', `${rt.label}: timed out`, rt.stepIndex);
+  }
+  // Do not echo Playwright's message: it may contain page text or parameter values.
+  return new RailError('INTERNAL', `${rt.label}: action failed`, rt.stepIndex);
+}
+
+function toRailError(e: unknown, violated: boolean): RailError {
+  if (violated && !(e instanceof RailError && e.code === 'DOMAIN_BLOCKED')) {
+    return new RailError('DOMAIN_BLOCKED', 'main frame tried to navigate outside allowed_origins', e instanceof RailError ? e.step : undefined);
+  }
+  if (e instanceof RailError) return e;
+  return new RailError('INTERNAL', 'unexpected executor error');
+}

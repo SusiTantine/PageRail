@@ -1,0 +1,31 @@
+name: wp_create_draft
+description: 在 WordPress 后台新建一篇草稿文章（只填标题），返回文章 ID。
+risk: write
+allowed_origins: ["http://localhost:8080"]
+auth_profile: wp_admin
+params:
+  type: object
+  required: [title]
+  properties:
+    title: { type: string, minLength: 1, maxLength: 200 }
+idempotency:
+  key: ["{{title}}"]
+  window: 10m
+steps:
+  - goto: /wp-admin/post-new.php
+    expect:
+      visible: { label: "Add title" }
+  - fill: { label: "Add title" }
+    value: "{{title}}"
+    # WordPress 在标题失焦时会自动保存（wp_autosave），从这一步起就可能已产生草稿
+    commit: true
+  - click: { role: button, name: "Save Draft" }
+    commit: true
+    description: Save draft
+    expect:
+      # 表单 POST 到 post.php，成功后 302 重定向回编辑页
+      response: { method: POST, url_matches: "/wp-admin/post\\.php$", status: 302 }
+      url_matches: "/wp-admin/post\\.php\\?post=\\d+&action=edit"
+      text: { locator: { css: "#message" }, contains: "Post draft updated." }
+output:
+  post_id: { from: url, capture: "post=(\\d+)", type: integer }

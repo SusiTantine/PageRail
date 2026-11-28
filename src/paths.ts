@@ -1,0 +1,16 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+/** Root of PageRail's local state. Override with PAGERAIL_HOME (used by tests). */
+export function pagerailHome(): string {
+  return process.env.PAGERAIL_HOME ?? join(homedir(), '.pagerail');
+}
+
+export const paths = {
+  profilesDir: () => join(pagerailHome(), 'profiles'),
+  profileConfig: (name: string) => join(pagerailHome(), 'profiles', `${name}.yaml`),
+  profileState: (name: string) => join(pagerailHome(), 'profiles', `${name}.state.json`),
+  stateDb: () => join(pagerailHome(), 'state.db'),
+  auditDir: () => join(pagerailHome(), 'audit'),
+  tracesDir: () => join(pagerailHome(), 'traces'),
+};

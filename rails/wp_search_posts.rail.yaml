@@ -1,0 +1,23 @@
+name: wp_search_posts
+description: 在 WordPress 后台按关键词搜索文章，返回当前页最多 20 条结果的 ID 和标题。
+risk: read
+allowed_origins: ["http://localhost:8080"]
+auth_profile: wp_admin
+params:
+  type: object
+  required: [query]
+  properties:
+    query: { type: string, minLength: 1, maxLength: 100 }
+steps:
+  - goto: "/wp-admin/edit.php?post_status=all&s={{query}}"
+    expect:
+      response: { method: GET, url_matches: "/wp-admin/edit\\.php\\?", status: 200 }
+      visible: { role: heading, name: "Posts" }
+output:
+  posts:
+    from: list
+    each: { css: "#the-list tr[id^='post-']" }
+    max_items: 20
+    fields:
+      id:    { from: attribute, name: id, capture: "post-(\\d+)", type: integer }
+      title: { from: text, locator: { css: "a.row-title" }, type: string, maxLength: 200 }

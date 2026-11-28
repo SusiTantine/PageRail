@@ -1,0 +1,39 @@
+{
+  "name": "pagerail",
+  "version": "0.1.0",
+  "description": "Turn fixed web operations into safe, on-rails MCP tools for AI agents",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "pagerail": "./dist/cli/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:wp": "vitest run test/integration --no-file-parallelism",
+    "wp:seed": "bash demo/wordpress/seed.sh",
+    "wp:reset": "bash demo/wordpress/reset.sh",
+    "pagerail": "tsx src/cli/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ajv": "^8.20.0",
+    "better-sqlite3": "^13.2.0",
+    "commander": "^15.1.0",
+    "playwright": "1.61.1",
+    "safe-regex2": "^5.1.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

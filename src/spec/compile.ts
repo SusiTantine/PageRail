@@ -1,0 +1,250 @@
+/**
+ * Spec Compiler (architecture.md 4.1): YAML → meta-schema → static checks → CompiledRail.
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
+import { parseDocument } from 'yaml';
+import { type ActionInfo, type CheckOptions, type Diagnostic, checkRail } from './check.js';
+import { parseDuration } from './duration.js';
+import { railMetaSchema } from './meta-schema.js';
+import { invisibleCharPattern } from './normalize.js';
+import type { Extractor, ParamSchema, RailDoc, ScalarExtractor } from './types.js';
+
+export const DEFAULT_STEP_TIMEOUT_MS = 10_000;
+export const DEFAULT_CALL_TIMEOUT_MS = 120_000;
+export const DEFAULT_RATE_LIMIT = { max: 10, perMs: 60_000 };
+export const DEFAULT_IDEMPOTENCY_WINDOW_MS = 10 * 60_000;
+const VENDOR_KEYWORDS = ['x-sensitive', 'x-multiline'];
+
+export interface CompiledRail {
+  doc: RailDoc;
+  file?: string;
+  /** Full server-side parameter schema (author schema + injected constraints). */
+  paramsSchema: Record<string, unknown>;
+  /** Schema published as the MCP tool inputSchema (no \p{…} patterns, plus _approval_id). */
+  inputSchema: Record<string, unknown>;
+  /** Schema of `data` on success. */
+  outputSchema: Record<string, unknown>;
+  /** Validates and fills defaults in place. */
+  validateParams: ValidateFunction;
+  validateOutput: ValidateFunction;
+  sensitiveParams: string[];
+  stepTimeoutMs: number;
+  callTimeoutMs: number;
+  rateLimit: { max: number; perMs: number };
+  idempotency: { keyTemplates: string[] | null; windowMs: number } | null;
+  warnings: Diagnostic[];
+}
+
+export class RailCompileError extends Error {
+  constructor(
+    readonly file: string | undefined,
+    readonly diagnostics: Diagnostic[],
+  ) {
+    const errors = diagnostics.filter((d) => d.level === 'error');
+    super(`${file ?? 'rail'}: ${errors.length} error(s)\n${errors.map(formatDiagnostic).join('\n')}`);
+    this.name = 'RailCompileError';
+  }
+}
+
+export function formatDiagnostic(d: Diagnostic): string {
+  return `  [${d.rule}] ${d.level === 'error' ? 'error' : 'warn '} ${d.path} — ${d.message}`;
+}
+
+// ---------- ajv instances ----------
+
+const metaAjv = new Ajv({ allErrors: true, strictTypes: false, discriminator: true });
+const validateMeta = metaAjv.compile(railMetaSchema as unknown as Record<string, unknown>);
+
+/** Runtime validator for params and outputs. Exported so the Gateway can validate custom action args. */
+export const runtimeAjv = new Ajv({ allErrors: true, useDefaults: true, strictTypes: false });
+runtimeAjv.addVocabulary(VENDOR_KEYWORDS);
+
+function ajvDiagnostics(rule: string, errors: ErrorObject[] | null | undefined): Diagnostic[] {
+  return (errors ?? []).map((e) => ({
+    rule,
+    level: 'error' as const,
+    path: e.instancePath || '/',
+    message: `${e.message ?? 'invalid'}${e.params && Object.keys(e.params).length ? ` ${JSON.stringify(e.params)}` : ''}`,
+  }));
+}
+
+// ---------- schema builders ----------
+
+function stripVendor(p: ParamSchema): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p)) if (!VENDOR_KEYWORDS.includes(k)) out[k] = v;
+  return out;
+}
+
+export function buildParamsSchema(doc: RailDoc): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  for (const [name, p] of Object.entries(doc.params.properties)) {
+    properties[name] =
+      p.type === 'string'
+        ? { ...p, allOf: [{ type: 'string', pattern: invisibleCharPattern(Boolean(p['x-multiline'])) }] }
+        : { ...p };
+  }
+  return { type: 'object', additionalProperties: false, required: doc.params.required ?? [], properties };
+}
+
+export function buildInputSchema(doc: RailDoc): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  for (const [name, p] of Object.entries(doc.params.properties)) properties[name] = stripVendor(p);
+  properties._approval_id = {
+    type: 'string',
+    pattern: '^[0-9A-Za-z]{8}$',
+    description: '用户批准后提供的审批 ID（仅在收到 COLLISION_PENDING / APPROVAL_REQUIRED 后使用）',
+  };
+  return { type: 'object', additionalProperties: false, required: doc.params.required ?? [], properties };
+}
+
+function scalarOutputSchema(f: ScalarExtractor): Record<string, unknown> {
+  const type = f.type ?? (f.from === 'count' ? 'integer' : 'string');
+  const base: Record<string, unknown> = { type };
+  for (const k of ['maxLength', 'enum', 'pattern', 'minimum', 'maximum'] as const) {
+    if (f[k] !== undefined) base[k] = f[k];
+  }
+  return f.optional ? { anyOf: [{ type: 'null' }, base] } : base;
+}
+
+function objectOutputSchema(fields: Record<string, Extractor>): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const [name, ex] of Object.entries(fields)) {
+    if (ex.from === 'list') {
+      properties[name] = { type: 'array', maxItems: ex.max_items, items: objectOutputSchema(ex.fields) };
+      properties[`${name}_truncated`] = { type: 'boolean' };
+      required.push(name);
+      continue;
+    }
+    properties[name] = scalarOutputSchema(ex);
+    const type = ex.type ?? (ex.from === 'count' ? 'integer' : 'string');
+    if (type === 'string') properties[`${name}_truncated`] = { type: 'boolean' };
+    required.push(name); // optional fields are present as null
+  }
+  return { type: 'object', additionalProperties: false, required, properties };
+}
+
+export function buildOutputSchema(doc: RailDoc): Record<string, unknown> {
+  return objectOutputSchema(doc.output ?? {});
+}
+
+// ---------- entry points ----------
+
+export interface CompileOptions extends Omit<CheckOptions, 'fileName'> {
+  file?: string;
+}
+
+export function compileRailSource(src: string, opts: CompileOptions = {}): CompiledRail {
+  const file = opts.file;
+  const ydoc = parseDocument(src, { schema: 'core', uniqueKeys: true, merge: false, prettyErrors: true });
+  if (ydoc.errors.length) {
+    throw new RailCompileError(
+      file,
+      ydoc.errors.map((e) => ({ rule: 'YAML', level: 'error', path: '/', message: e.message })),
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = ydoc.toJS({ maxAliasCount: 0 });
+  } catch (e) {
+    throw new RailCompileError(file, [{ rule: 'YAML', level: 'error', path: '/', message: (e as Error).message }]);
+  }
+  return compileRailObject(raw, opts);
+}
+
+export function compileRailObject(raw: unknown, opts: CompileOptions = {}): CompiledRail {
+  const file = opts.file;
+  if (!validateMeta(raw)) throw new RailCompileError(file, ajvDiagnostics('SCHEMA', validateMeta.errors));
+  const doc = raw as RailDoc;
+
+  const checkOpts: CheckOptions = {};
+  if (file !== undefined) checkOpts.fileName = basename(file);
+  if (opts.actions !== undefined) checkOpts.actions = opts.actions;
+  if (opts.profiles !== undefined) checkOpts.profiles = opts.profiles;
+  const diagnostics = checkRail(doc, checkOpts);
+
+  // R3 (cont.): defaults must satisfy their own parameter schema
+  const paramsSchema = buildParamsSchema(doc);
+  for (const [name, p] of Object.entries(doc.params.properties)) {
+    if (p.default === undefined) continue;
+    // ajv (strict) refuses `default` at a schema root, so validate against the schema without it
+    const { default: _ignored, ...own } = (paramsSchema.properties as Record<string, Record<string, unknown>>)[name] ?? {};
+    const v = runtimeAjv.compile(own);
+    if (!v(p.default)) {
+      diagnostics.push({
+        rule: 'R3',
+        level: 'error',
+        path: `/params/properties/${name}/default`,
+        message: `default 不满足参数自身的约束：${runtimeAjv.errorsText(v.errors)}`,
+      });
+    }
+  }
+
+  if (diagnostics.some((d) => d.level === 'error')) throw new RailCompileError(file, diagnostics);
+
+  const outputSchema = buildOutputSchema(doc);
+  const writeLike = doc.risk !== 'read';
+  const compiled: CompiledRail = {
+    doc,
+    paramsSchema,
+    inputSchema: buildInputSchema(doc),
+    outputSchema,
+    validateParams: runtimeAjv.compile(paramsSchema),
+    validateOutput: runtimeAjv.compile(outputSchema),
+    sensitiveParams: Object.entries(doc.params.properties).filter(([, p]) => p['x-sensitive']).map(([n]) => n),
+    stepTimeoutMs: doc.timeouts?.step ? parseDuration(doc.timeouts.step) : DEFAULT_STEP_TIMEOUT_MS,
+    callTimeoutMs: doc.timeouts?.call ? parseDuration(doc.timeouts.call) : DEFAULT_CALL_TIMEOUT_MS,
+    rateLimit: doc.rate_limit
+      ? { max: doc.rate_limit.max, perMs: parseDuration(doc.rate_limit.per) }
+      : { ...DEFAULT_RATE_LIMIT },
+    idempotency: writeLike
+      ? {
+          keyTemplates: doc.idempotency?.key ?? null,
+          windowMs: doc.idempotency?.window ? parseDuration(doc.idempotency.window) : DEFAULT_IDEMPOTENCY_WINDOW_MS,
+        }
+      : null,
+    warnings: diagnostics.filter((d) => d.level === 'warning'),
+  };
+  if (file !== undefined) compiled.file = file;
+  return compiled;
+}
+
+export function compileRailFile(file: string, opts: Omit<CompileOptions, 'file'> = {}): CompiledRail {
+  return compileRailSource(readFileSync(file, 'utf8'), { ...opts, file });
+}
+
+export interface DirResult {
+  rails: CompiledRail[];
+  failures: RailCompileError[];
+}
+
+/** Compile every *.rail.yaml in a directory; also enforces name uniqueness (R1). */
+export function compileRailDir(dir: string, opts: Omit<CompileOptions, 'file'> = {}): DirResult {
+  const rails: CompiledRail[] = [];
+  const failures: RailCompileError[] = [];
+  const seen = new Map<string, string>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.rail.yaml')).sort()) {
+    const file = join(dir, f);
+    try {
+      const r = compileRailFile(file, opts);
+      const prev = seen.get(r.doc.name);
+      if (prev) {
+        failures.push(new RailCompileError(file, [
+          { rule: 'R1', level: 'error', path: '/name', message: `rail 名 "${r.doc.name}" 与 ${prev} 重复` },
+        ]));
+        continue;
+      }
+      seen.set(r.doc.name, f);
+      rails.push(r);
+    } catch (e) {
+      if (e instanceof RailCompileError) failures.push(e);
+      else throw e;
+    }
+  }
+  return { rails, failures };
+}
+
+export type { ActionInfo, Diagnostic };

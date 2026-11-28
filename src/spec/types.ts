@@ -1,0 +1,146 @@
+/** Shapes of a rail document after it passed the meta-schema (rail-spec.md). */
+
+export type Risk = 'read' | 'write' | 'destructive';
+
+export interface Locator {
+  role?: string;
+  name?: string;
+  label?: string;
+  placeholder?: string;
+  testid?: string;
+  text?: string;
+  css?: string;
+  exact?: boolean;
+  within?: Locator;
+}
+
+export const LOCATOR_PRIMARY_KEYS = ['role', 'label', 'placeholder', 'testid', 'text', 'css'] as const;
+
+export type MatchMode = 'normalized' | 'exact';
+export type StatusSpec = number | string | Array<number | string>;
+
+export interface Expect {
+  response?: { method?: string; url_matches: string; status?: StatusSpec };
+  url_matches?: string;
+  text?: { locator: Locator; equals?: string; contains?: string; match?: MatchMode };
+  text_visible?: string;
+  title?: { equals?: string; contains?: string; match?: MatchMode };
+  visible?: Locator;
+  hidden?: Locator;
+  value?: { locator: Locator; equals: string; match?: MatchMode };
+  checked?: { locator: Locator; equals: boolean };
+  enabled?: { locator: Locator; equals: boolean };
+  attribute?: { locator: Locator; name: string; equals?: string; matches?: string; match?: MatchMode };
+  count?: { locator: Locator; equals: number };
+}
+
+/** Keys of Expect that count as strong evidence for commit steps (R13). */
+export const STRONG_EVIDENCE_KEYS = ['response', 'url_matches', 'text'] as const;
+
+export interface StepCommon {
+  expect?: Expect;
+  commit?: boolean;
+  timeout?: string;
+  description?: string;
+}
+
+export type Step = StepCommon &
+  (
+    | { goto: string }
+    | { go_back: true }
+    | { reload: true }
+    | { fill: Locator; value: string }
+    | { select: Locator; option: string }
+    | { check: Locator }
+    | { uncheck: Locator }
+    | { click: Locator }
+    | { dblclick: Locator }
+    | { hover: Locator }
+    | { clear: Locator }
+    | { press: Locator; key: 'Enter' | 'Tab' | 'Escape' }
+    | { wait_for: { visible?: Locator; hidden?: Locator; url_matches?: string } }
+    | { assert: Expect }
+    | { custom: string; args?: Record<string, unknown> }
+  );
+
+export const ACTION_KEYS = [
+  'goto', 'go_back', 'reload', 'fill', 'select', 'check', 'uncheck', 'click', 'dblclick',
+  'hover', 'clear', 'press', 'wait_for', 'assert', 'custom',
+] as const;
+export type ActionKey = (typeof ACTION_KEYS)[number];
+
+/** Steps without a browser action: `response` expectations are not allowed on them (R14). */
+export const NON_ACTION_KEYS: readonly ActionKey[] = ['assert', 'wait_for'];
+
+export type ScalarType = 'string' | 'integer' | 'number' | 'boolean';
+
+export interface ParamSchema {
+  type: ScalarType;
+  description?: string;
+  default?: unknown;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  enum?: string[];
+  minimum?: number;
+  maximum?: number;
+  'x-sensitive'?: boolean;
+  'x-multiline'?: boolean;
+}
+
+export interface ParamsSchema {
+  type: 'object';
+  required?: string[];
+  properties: Record<string, ParamSchema>;
+}
+
+export type OutputType = 'string' | 'integer' | 'number';
+
+export interface FieldCommon {
+  type?: OutputType;
+  maxLength?: number;
+  enum?: Array<string | number>;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  optional?: boolean;
+  'x-sensitive'?: boolean;
+}
+
+export type ScalarExtractor = FieldCommon &
+  (
+    | { from: 'url'; capture: string }
+    | { from: 'text'; locator?: Locator }
+    | { from: 'attribute'; locator?: Locator; name: string; capture?: string }
+    | { from: 'count'; locator: Locator }
+  );
+
+export interface ListExtractor {
+  from: 'list';
+  each: Locator;
+  max_items: number;
+  fields: Record<string, ScalarExtractor>;
+}
+
+export type Extractor = ScalarExtractor | ListExtractor;
+
+export interface RailDoc {
+  spec_version?: 1;
+  name: string;
+  description: string;
+  risk: Risk;
+  allowed_origins: string[];
+  auth_profile?: string;
+  params: ParamsSchema;
+  idempotency?: { key?: string[]; window?: string };
+  rate_limit?: { max: number; per: string };
+  timeouts?: { step?: string; call?: string };
+  steps: Step[];
+  output?: Record<string, Extractor>;
+}
+
+/** Return the single action key of a step (the meta-schema guarantees exactly one). */
+export function actionOf(step: Step): ActionKey {
+  for (const k of ACTION_KEYS) if (k in step) return k;
+  throw new Error('step has no action key');
+}

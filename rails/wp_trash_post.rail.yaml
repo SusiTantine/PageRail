@@ -1,0 +1,35 @@
+name: wp_trash_post
+description: 将指定 ID 的文章移到回收站。每次都需要用户批准；执行前会核对标题，标题不一致则停止。
+risk: destructive
+allowed_origins: ["http://localhost:8080"]
+auth_profile: wp_admin
+params:
+  type: object
+  required: [post_id, expected_title]
+  properties:
+    post_id:        { type: integer, minimum: 1, maximum: 100000000 }
+    expected_title: { type: string, minLength: 1, maxLength: 200 }
+steps:
+  - goto: "/wp-admin/post.php?post={{post_id}}&action=edit"
+    expect:
+      visible: { label: "Add title" }
+  - assert:
+      value: { locator: { label: "Add title" }, equals: "{{expected_title}}" }
+    description: 前置核对——标题一致才继续，防止 ID 写错删错文章
+  - click: { role: link, name: "Move to Trash" }
+    commit: true
+    description: Move to trash
+    expect:
+      # 回收站链接是带 nonce 的 GET 请求，成功后 302 到 edit.php?post_type=post&trashed=1&ids=N
+      response: { method: GET, url_matches: "/wp-admin/post\\.php\\?.*action=trash", status: 302 }
+      # 页面加载后 WordPress 会用 history.replaceState 去掉 trashed/ids，所以这里匹配的是导航过程中的 URL
+      url_matches: "/wp-admin/edit\\.php\\?.*trashed=1"
+      text: { locator: { css: "#message" }, contains: "moved to the Trash" }
+output:
+  # 最终 URL 已不含 ids，改从提示框里 "Undo" 链接的 href 提取
+  trashed_id:
+    from: attribute
+    locator: { role: link, name: "Undo", within: { css: "#message" } }
+    name: href
+    capture: "ids=(\\d+)"
+    type: integer

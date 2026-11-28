@@ -1,0 +1,344 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ExecControl, ExecInput, ExecResult } from '../../src/executor/executor.js';
+import { Gateway, type GatewayOptions, type RailExecutor } from '../../src/gateway/gateway.js';
+import type { CallResult } from '../../src/gateway/result.js';
+import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
+import { openDb } from '../../src/store/db.js';
+import { Store } from '../../src/store/store.js';
+
+// ------------------------------------------------------------------ fixtures
+
+const saveStep = { click: { role: 'button', name: 'Save' }, commit: true, expect: { response: { url_matches: '/save' } } };
+function mkRail(name: string, risk: 'read' | 'write' | 'destructive', extra: Record<string, unknown> = {}): CompiledRail {
+  return compileRailObject({
+    name,
+    description: name,
+    risk,
+    allowed_origins: ['http://localhost:1'],
+    params: { type: 'object', required: ['title'], properties: { title: { type: 'string', maxLength: 50 } } },
+    steps: [{ goto: '/x?t={{title}}' }, ...(risk === 'read' ? [] : [saveStep])],
+    ...extra,
+  });
+}
+const RAILS = new Map(
+  [
+    mkRail('demo_create', 'write', { idempotency: { key: ['{{title}}'], window: '10m' } }),
+    mkRail('demo_short', 'write', { idempotency: { key: ['{{title}}'], window: '1s' } }),
+    mkRail('demo_delete', 'destructive'),
+    mkRail('demo_read', 'read'),
+    mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
+  ].map((r) => [r.doc.name, r]),
+);
+
+type Behavior = (input: ExecInput, ctl: ExecControl) => Promise<ExecResult>;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Fake executor: optionally commits, waits, then succeeds or fails as configured. */
+class FakeExecutor implements RailExecutor {
+  runs: Array<{ rail: string; start: number; end: number }> = [];
+  behavior: Behavior = async (input, ctl) => {
+    const commits = input.rail.doc.steps.some((s) => s.commit);
+    if (commits && !ctl.onCommitting()) return { ok: false, error: { code: 'INTERNAL', detail: 'lease lost' }, committed: false, stepsDone: 1, blockedRequests: [] };
+    await sleep(this.delayMs);
+    return { ok: true, data: {}, committed: commits, stepsDone: 2, blockedRequests: [] };
+  };
+  delayMs = 0;
+  async run(input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
+    const start = Date.now();
+    try {
+      return await this.behavior(input, ctl);
+    } finally {
+      this.runs.push({ rail: input.rail.doc.name, start, end: Date.now() });
+    }
+  }
+}
+
+const gateways: Gateway[] = [];
+afterEach(() => {
+  for (const g of gateways.splice(0)) g.close();
+});
+
+function setup(opts: Partial<GatewayOptions> = {}, dbFile?: string, owner = 'proc-A') {
+  const file = dbFile ?? join(mkdtempSync(join(tmpdir(), 'pagerail-gw-')), 'state.db');
+  const store = new Store(openDb(file), owner, { leaseMs: 15_000 });
+  const exec = new FakeExecutor();
+  const gw = new Gateway(RAILS, store, exec, () => undefined, null, { pollMs: 10, queueWaitMs: 1_000, ...opts });
+  gateways.push(gw);
+  const call = (rail: string, params: Record<string, unknown>, extra: { signal?: AbortSignal } = {}) =>
+    gw.call({ rail, params, origin: 'cli', ...extra });
+  /** Approve as the CLI does: waive exactly the conflicts visible now. */
+  const approve = (id: string) => {
+    const a = store.getApproval(id);
+    if (!a) throw new Error('no approval');
+    const now = Date.now();
+    expect(store.approve(id, store.liveConflicts(a, now).map((c) => c.call_id), now)).toBe(true);
+  };
+  return { gw, store, exec, call, approve, file };
+}
+
+const code = (r: CallResult) => r.error?.code;
+
+// ------------------------------------------------------------------ tests
+
+describe('basic flow', () => {
+  it('runs a write rail and records succeeded / committed', async () => {
+    const { call, store } = setup();
+    const r = await call('demo_create', { title: 'a' });
+    expect(r).toMatchObject({ ok: true, status: 'SUCCEEDED', side_effect: 'committed' });
+    expect(store.getCall(r.call_id)?.state).toBe('succeeded');
+  });
+
+  it('rejects invalid params without echoing the value', async () => {
+    const { call } = setup();
+    const r = await call('demo_create', { title: 'x'.repeat(60) + 'SECRET', extra: 1 });
+    expect(r).toMatchObject({ status: 'REJECTED', side_effect: 'none' });
+    expect(code(r)).toBe('INVALID_PARAMS');
+    expect(JSON.stringify(r)).not.toContain('SECRET');
+  });
+
+  it('read rails never collide', async () => {
+    const { call } = setup();
+    expect((await call('demo_read', { title: 'a' })).ok).toBe(true);
+    expect((await call('demo_read', { title: 'a' })).ok).toBe(true);
+  });
+});
+
+describe('collisions and approvals', () => {
+  it('intercepts a duplicate, reuses the pending approval, and lets an approved retry through once', async () => {
+    const { call, approve } = setup();
+    const first = await call('demo_create', { title: 'dup' });
+    const second = await call('demo_create', { title: 'dup' });
+    expect(second).toMatchObject({ status: 'PENDING_APPROVAL', side_effect: 'none' });
+    expect(code(second)).toBe('COLLISION_PENDING');
+    expect(second.approval?.conflict).toMatchObject({ call_id: first.call_id, status: 'succeeded' });
+
+    const third = await call('demo_create', { title: 'dup' });
+    expect(third.approval?.id).toBe(second.approval?.id); // reused, not a new pending item
+
+    const id = second.approval?.id as string;
+    approve(id);
+    const approved = await call('demo_create', { title: 'dup', _approval_id: id.toLowerCase() }); // case-insensitive
+    expect(approved.status).toBe('SUCCEEDED');
+    const replay = await call('demo_create', { title: 'dup', _approval_id: id });
+    expect(code(replay)).toBe('APPROVAL_INVALID'); // single use
+  });
+
+  it('an approval is bound to its parameters', async () => {
+    const { call, approve } = setup();
+    await call('demo_create', { title: 'p1' });
+    const pending = await call('demo_create', { title: 'p1' });
+    approve(pending.approval?.id as string);
+    const other = await call('demo_create', { title: 'p2', _approval_id: pending.approval?.id });
+    expect(code(other)).toBe('APPROVAL_INVALID');
+  });
+
+  it('an approval only waives the conflicts it was granted for', async () => {
+    const { call, approve, store, exec } = setup();
+    await call('demo_create', { title: 'w' });
+    const pending = await call('demo_create', { title: 'w' });
+    approve(pending.approval?.id as string);
+    // a new in-flight duplicate appears after the approval
+    exec.delayMs = 300;
+    const racing = call('demo_create', { title: 'w', _approval_id: pending.approval?.id });
+    await sleep(50);
+    const newcomer = await call('demo_create', { title: 'w' });
+    expect(code(newcomer)).toBe('COLLISION_PENDING');
+    expect(newcomer.approval?.conflict?.status).toBe('committing'); // the fake commits first, then works
+    expect((await racing).ok).toBe(true);
+    expect(store.getApproval(pending.approval?.id as string)?.status).toBe('used');
+  });
+
+  it('destructive rails need approval every time (and repeating one is also a collision)', async () => {
+    const { call, approve } = setup();
+    const r1 = await call('demo_delete', { title: 'x' });
+    expect(code(r1)).toBe('APPROVAL_REQUIRED');
+    expect(r1.approval?.reasons).toEqual(['destructive']);
+    approve(r1.approval?.id as string);
+    expect((await call('demo_delete', { title: 'x', _approval_id: r1.approval?.id })).ok).toBe(true);
+    // default idempotency key = all params, so repeating the same delete is destructive AND a collision
+    const r2 = await call('demo_delete', { title: 'x' });
+    expect(r2.status).toBe('PENDING_APPROVAL');
+    expect(r2.approval?.reasons).toEqual(['destructive', 'collision']);
+    // a different target is only destructive
+    expect((await call('demo_delete', { title: 'y' })).approval?.reasons).toEqual(['destructive']);
+  });
+
+  it('a denial puts the same operation on cooldown', async () => {
+    const { call, store } = setup();
+    const r = await call('demo_delete', { title: 'no' });
+    expect(store.deny(r.approval?.id as string, Date.now())).toBe(true);
+    expect(code(await call('demo_delete', { title: 'no' }))).toBe('APPROVAL_DENIED');
+  });
+
+  it('two concurrent identical calls: exactly one executes', async () => {
+    const { call, exec } = setup();
+    exec.delayMs = 200;
+    const [a, b] = await Promise.all([call('demo_create', { title: 'race' }), call('demo_create', { title: 'race' })]);
+    expect([a.status, b.status].sort()).toEqual(['PENDING_APPROVAL', 'SUCCEEDED']);
+    expect(exec.runs).toHaveLength(1);
+  });
+});
+
+describe('side-effect aware collision rules', () => {
+  it('failed_none does not collide; failed_unknown always does', async () => {
+    const { call, exec, store } = setup();
+    exec.behavior = async () => ({ ok: false, error: { code: 'LOCATOR_NOT_FOUND', detail: 'x' }, committed: false, stepsDone: 0, blockedRequests: [] });
+    const none = await call('demo_short', { title: 'n' });
+    expect(none).toMatchObject({ status: 'FAILED', side_effect: 'none' });
+    expect(store.getCall(none.call_id)?.state).toBe('failed_none');
+
+    exec.behavior = async (_i, ctl) => {
+      ctl.onCommitting();
+      return { ok: false, error: { code: 'ASSERTION_FAILED', detail: 'x' }, committed: true, stepsDone: 2, blockedRequests: [] };
+    };
+    const unknown = await call('demo_short', { title: 'n' }); // allowed: previous was failed_none
+    expect(unknown).toMatchObject({ status: 'FAILED', side_effect: 'unknown' });
+
+    await sleep(1_100); // well past the 1s window
+    const after = await call('demo_short', { title: 'n' });
+    expect(code(after)).toBe('COLLISION_PENDING'); // failed_unknown collides regardless of the window
+    expect(after.approval?.conflict?.status).toBe('failed_unknown');
+  });
+
+  it('succeeded stops colliding after the window', async () => {
+    const { call } = setup();
+    expect((await call('demo_short', { title: 's' })).ok).toBe(true);
+    expect(code(await call('demo_short', { title: 's' }))).toBe('COLLISION_PENDING');
+    await sleep(1_100);
+    expect((await call('demo_short', { title: 's' })).ok).toBe(true);
+  });
+});
+
+describe('queue', () => {
+  it('BUSY when the queue is full — no record left behind, approval not consumed', async () => {
+    const { call, exec, store, approve } = setup({ queueMax: 1 });
+    // prepare an approval to check it survives BUSY
+    const d = await call('demo_delete', { title: 'q' });
+    approve(d.approval?.id as string);
+
+    exec.delayMs = 400;
+    const running = call('demo_create', { title: 'q1' });
+    await sleep(50);
+    const queued = call('demo_create', { title: 'q2' });
+    await sleep(50);
+    const busy = await call('demo_delete', { title: 'q', _approval_id: d.approval?.id });
+    expect(code(busy)).toBe('BUSY');
+    expect(store.getApproval(d.approval?.id as string)?.status).toBe('approved');
+    expect((await running).ok).toBe(true);
+    expect((await queued).ok).toBe(true);
+  });
+
+  it('queue timeout abandons without side effects and restores the approval', async () => {
+    const { call, exec, store, approve } = setup({ queueWaitMs: 150 });
+    const d = await call('demo_delete', { title: 't' });
+    approve(d.approval?.id as string);
+    exec.delayMs = 500;
+    const blocker = call('demo_create', { title: 'block' });
+    await sleep(50);
+    const r = await call('demo_delete', { title: 't', _approval_id: d.approval?.id });
+    expect(r).toMatchObject({ status: 'FAILED', side_effect: 'none' });
+    expect(code(r)).toBe('TIMEOUT');
+    expect(store.getCall(r.call_id)?.state).toBe('abandoned');
+    expect(store.getApproval(d.approval?.id as string)?.status).toBe('approved');
+    await blocker;
+  });
+
+  it('client cancellation while queued', async () => {
+    const { call, exec, store } = setup();
+    exec.delayMs = 400;
+    const blocker = call('demo_create', { title: 'c1' });
+    await sleep(50);
+    const ac = new AbortController();
+    const p = call('demo_create', { title: 'c2' }, { signal: ac.signal });
+    await sleep(50);
+    ac.abort();
+    const r = await p;
+    expect(code(r)).toBe('CANCELLED');
+    expect(store.getCall(r.call_id)?.state).toBe('abandoned');
+    await blocker;
+  });
+
+  it('serializes execution across processes sharing one database', async () => {
+    const a = setup();
+    const b = setup({}, a.file, 'proc-B');
+    a.exec.delayMs = 150;
+    b.exec.delayMs = 150;
+    const results = await Promise.all([
+      a.call('demo_read', { title: '1' }),
+      b.call('demo_read', { title: '2' }),
+      a.call('demo_read', { title: '3' }),
+      b.call('demo_read', { title: '4' }),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    const runs = [...a.exec.runs, ...b.exec.runs].sort((x, y) => x.start - y.start);
+    for (let i = 1; i < runs.length; i++) expect(runs[i]!.start).toBeGreaterThanOrEqual(runs[i - 1]!.end);
+  });
+});
+
+describe('leases and crash recovery', () => {
+  function insertOrphan(store: Store, state: string, title: string) {
+    const gw = gateways.at(-1)!;
+    const keyHash = gw.keyHash(RAILS.get('demo_create')!, { title });
+    store.db
+      .prepare(
+        `INSERT INTO calls (call_id, rail, key_hash, params_hash, state, owner, lease_until, enqueued_at, started_at, origin)
+         VALUES (?, 'demo_create', ?, 'h', ?, 'dead-proc', ?, ?, ?, 'mcp')`,
+      )
+      .run(`orphan-${state}`, keyHash, state, Date.now() - 1, Date.now() - 60_000, Date.now() - 60_000);
+  }
+
+  it('an expired running row becomes failed_none and no longer blocks', async () => {
+    const { call, store } = setup();
+    insertOrphan(store, 'running', 'crash1');
+    const r = await call('demo_create', { title: 'crash1' });
+    expect(r.ok).toBe(true);
+    expect(store.getCall('orphan-running')?.state).toBe('failed_none');
+  });
+
+  it('an expired committing row becomes failed_unknown and collides', async () => {
+    const { call, store } = setup();
+    insertOrphan(store, 'committing', 'crash2');
+    const r = await call('demo_create', { title: 'crash2' });
+    expect(code(r)).toBe('COLLISION_PENDING');
+    expect(store.getCall('orphan-committing')?.state).toBe('failed_unknown');
+  });
+
+  it('lease lost before the commit step: the executor is told not to act', async () => {
+    const { call, exec, store } = setup();
+    exec.behavior = async (input, ctl) => {
+      // simulate a long stall during which another process recovered our row
+      store.db.prepare(`UPDATE calls SET lease_until = 0 WHERE call_id = ?`).run(ctl.callId);
+      store.recoverExpired(Date.now());
+      const allowed = ctl.onCommitting();
+      return allowed
+        ? { ok: true, data: {}, committed: true, stepsDone: 2, blockedRequests: [] }
+        : { ok: false, error: { code: 'INTERNAL', detail: 'lease lost' }, committed: false, stepsDone: 1, blockedRequests: [] };
+    };
+    const r = await call('demo_create', { title: 'lease' });
+    expect(r).toMatchObject({ status: 'FAILED', side_effect: 'none' });
+    expect(store.getCall(r.call_id)?.state).toBe('failed_none');
+  });
+});
+
+describe('rate limiting', () => {
+  it('limits per rail and does not count RATE_LIMITED rejections', async () => {
+    const { call, store } = setup();
+    expect((await call('demo_limited', { title: '1' })).ok).toBe(true);
+    expect((await call('demo_limited', { title: '2' })).ok).toBe(true);
+    const r = await call('demo_limited', { title: '3' });
+    expect(code(r)).toBe('RATE_LIMITED');
+    expect(r.error?.retry_after_s).toBeGreaterThan(0);
+    await call('demo_limited', { title: '4' });
+    expect(store.rateCount('demo_limited', 0).n).toBe(2);
+  });
+
+  it('invalid calls count toward the limit (stops a looping agent)', async () => {
+    const { call } = setup();
+    await call('demo_limited', { title: 1 });
+    await call('demo_limited', { title: 2 });
+    expect(code(await call('demo_limited', { title: 'ok' }))).toBe('RATE_LIMITED');
+  });
+});

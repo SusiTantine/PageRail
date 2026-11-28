@@ -1,0 +1,4 @@
+# Keep LF everywhere so the shell scripts run on Linux/macOS regardless of core.autocrlf
+* text=auto eol=lf
+*.png binary
+*.zip binary

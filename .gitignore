@@ -1,0 +1,23 @@
+# Local planning and drafts (never published)
+.local/
+
+# Dependencies and build output
+node_modules/
+dist/
+
+# Test and debug artifacts
+test-results/
+playwright-report/
+coverage/
+*.trace.zip
+*.log
+
+# Local secrets / environment
+.env
+.env.*
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

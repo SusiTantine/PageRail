@@ -133,6 +133,12 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
     if (hasResponse && NON_ACTION_KEYS.includes(action)) {
       err('R14', path, `"${action}" 步骤没有浏览器动作，不能使用 response 期望`);
     }
+    // R18: a dialog is opened by an action
+    if (step.dialog) {
+      if (NON_ACTION_KEYS.includes(action)) err('R18', `${path}/dialog`, `"${action}" 步骤没有浏览器动作，不会弹出对话框`);
+      str(`${path}/dialog/message_contains`, 'literal', step.dialog.message_contains);
+      str(`${path}/dialog/prompt_text`, 'literal', step.dialog.prompt_text);
+    }
   });
 
   function collectStep(step: Step, action: string, path: string) {

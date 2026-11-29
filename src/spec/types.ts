@@ -37,8 +37,21 @@ export interface Expect {
 /** Keys of Expect that count as strong evidence for commit steps (R13). */
 export const STRONG_EVIDENCE_KEYS = ['response', 'url_matches', 'text'] as const;
 
+export type DialogType = 'alert' | 'confirm' | 'prompt' | 'beforeunload';
+
+/** How the step answers the dialog it opens (rail-spec.md 3.2). Undeclared dialogs stop the call. */
+export interface DialogSpec {
+  type: DialogType;
+  action: 'accept' | 'dismiss';
+  /** The dialog message must contain this (normalized comparison); checked before answering. */
+  message_contains?: string;
+  /** prompt only: the text entered before accepting. */
+  prompt_text?: string;
+}
+
 export interface StepCommon {
   expect?: Expect;
+  dialog?: DialogSpec;
   commit?: boolean;
   timeout?: string;
   description?: string;

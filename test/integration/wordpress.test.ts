@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type ExecResult, Executor } from '../../src/executor/executor.js';
 import type { AuthProfile } from '../../src/profiles.js';
 import { type CompiledRail, compileRailDir } from '../../src/spec/compile.js';
+import { demoRailsDir } from '../demo-rails.js';
 
 const ORIGIN = 'http://localhost:8080';
 const COMPOSE = join('demo', 'wordpress', 'docker-compose.yml');
@@ -49,7 +50,7 @@ describe.skipIf(!enabled)('WordPress end-to-end', () => {
   beforeAll(async () => {
     execFileSync('bash', [join('demo', 'wordpress', 'reset.sh')], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
     await scriptedLogin(statePath); // after reset: the session token lives in the database
-    const { rails: list, failures } = compileRailDir('rails', { profiles: new Map([['wp_admin', profile]]) });
+    const { rails: list, failures } = compileRailDir(demoRailsDir(), { profiles: new Map([['wp_admin', profile]]) });
     expect(failures.map((f) => f.message)).toEqual([]);
     rails = new Map(list.map((r) => [r.doc.name, r]));
   }, 120_000);

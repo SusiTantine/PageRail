@@ -12,7 +12,8 @@ import type { CompiledRail } from '../spec/compile.js';
 import { parseDuration } from '../spec/duration.js';
 import { compileRailRegex } from '../spec/regex.js';
 import { render } from '../spec/template.js';
-import { type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf } from '../spec/types.js';
+import { normalize } from '../spec/normalize.js';
+import { type DialogSpec, type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf } from '../spec/types.js';
 import { installDomainLock } from './domain-lock.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
@@ -101,7 +102,6 @@ export class Executor {
     context.on('page', (p) => {
       if (p !== main) void p.close().catch(() => {}); // popups are not part of a rail
     });
-    main.on('dialog', (d) => void d.dismiss().catch(() => {}));
     const navigations: string[] = [];
     main.on('framenavigated', (f) => {
       if (f === main.mainFrame()) navigations.push(f.url());
@@ -110,8 +110,43 @@ export class Executor {
     const loginRe = profile?.loginUrlPattern ? compileRailRegex(profile.loginUrlPattern) : null;
     const result: ExecResult = { ok: false, committed: false, stepsDone: 0, blockedRequests: [] };
     let currentStep: number | undefined;
+
+    // Dialogs (rail-spec.md 3.2): answered only as the current step declares. Anything else is left
+    // unanswered and stops the call — PageRail never picks an answer the rail did not state.
+    let stepDialog: { spec: DialogSpec | undefined; label: string; handled: boolean; seen: () => void } | undefined;
+    let dialogError: RailError | null = null;
+    let stopForDialog!: (e: RailError) => void;
+    const dialogStop = new Promise<never>((_, reject) => (stopForDialog = reject));
+    dialogStop.catch(() => {}); // observed through Promise.race below
+    main.on('dialog', (d) => {
+      const st = stepDialog;
+      const type = d.type();
+      const spec = st && !st.handled ? st.spec : undefined;
+      const where = st ? st.label : `step ${currentStep ?? '?'}`;
+      let reason: string | undefined;
+      if (!spec) reason = st?.handled ? 'a second dialog appeared' : 'the step does not declare a dialog';
+      else if (spec.type !== type) reason = `declared ${spec.type}`;
+      else if (spec.message_contains !== undefined && !normalize(d.message()).includes(normalize(render(spec.message_contains, params, 'literal')))) {
+        reason = `message does not contain "${spec.message_contains}"`;
+      }
+      if (reason || !spec || !st) {
+        dialogError ??= new RailError('DIALOG_UNEXPECTED', `${where}: unexpected ${type} dialog (${reason}); left unanswered`, currentStep);
+        stopForDialog(dialogError);
+        return;
+      }
+      st.handled = true;
+      st.seen();
+      const answer = spec.action === 'accept'
+        ? d.accept(spec.prompt_text !== undefined ? render(spec.prompt_text, params, 'literal') : undefined)
+        : d.dismiss();
+      void answer.catch(() => {});
+    });
+    /** Run `work`, but stop as soon as an unexpected dialog shows up (a pending dialog blocks the page). */
+    const watch = <T>(work: Promise<T>): Promise<T> => Promise.race([work, dialogStop]);
+
     /** Runs after every action and on every expectation poll, so these conditions win over a generic timeout. */
     const guard = () => {
+      if (dialogError) throw dialogError;
       if (lock.violation) throw new RailError('DOMAIN_BLOCKED', 'main frame tried to navigate outside allowed_origins', currentStep);
       if (loginRe?.test(main.url())) {
         throw new RailError('AUTH_EXPIRED', `step ${currentStep ?? '?'}: redirected to the login page`, currentStep);
@@ -140,16 +175,24 @@ export class Executor {
           label,
           guard,
         };
-        await runStep(rt, step, doc.allowed_origins);
+        let seen!: () => void;
+        const appeared = new Promise<void>((res) => (seen = res));
+        stepDialog = { spec: step.dialog, label, handled: false, seen };
+        await watch(runStep(rt, step, doc.allowed_origins));
+        if (step.dialog && !stepDialog.handled) {
+          // the declared dialog is part of the operation: wait for it until the step deadline
+          await watch(Promise.race([appeared, new Promise((r) => setTimeout(r, Math.max(0, rt.deadline - Date.now())).unref())]));
+          if (!stepDialog.handled) throw new RailError('ASSERTION_FAILED', `${label}: declared ${step.dialog.type} dialog did not appear within the step timeout`, i + 1);
+        }
         guard();
         result.stepsDone = i + 1;
         ctl.onStepDone?.(i + 1, doc.steps.length);
       }
 
-      const data = await extractOutput(
+      const data = await watch(extractOutput(
         { page: main, values: params, waitMs: Math.max(0, Math.min(rail.stepTimeoutMs, ctl.deadline - Date.now())) },
         doc.output ?? {},
-      );
+      ));
       guard();
       if (!rail.validateOutput(data)) {
         throw new RailError('OUTPUT_INVALID', 'extracted data does not match the output schema');

@@ -89,6 +89,33 @@ export async function startFixtureSite(): Promise<FixtureSite> {
           return html('<h1>Log in</h1>');
         case '/already':
           return html(`<button onclick="void 0">Noop</button>`);
+        // ---- dialogs
+        case '/confirm':
+          return html(`<button onclick="document.getElementById('o').textContent = String(confirm('Delete item 7?'))">Delete</button><p id="o">none</p>`);
+        case '/prompt':
+          return html(`<button onclick="document.getElementById('o').textContent = String(prompt('Your name?'))">Ask</button><p id="o">none</p>`);
+        case '/twice':
+          return html(`<button onclick="alert('one'); alert('two'); document.getElementById('o').textContent='done'">Twice</button><p id="o">none</p>`);
+        case '/leave':
+          return html(`<label for="d">Draft</label><input id="d" oninput="window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = ''; }"><a href="/form">Away</a>`);
+        // ---- recorder pages
+        case '/rec-search':
+          return html(
+            `<form method="get" action="/rec-results"><label>Query <input name="q"></label>`
+            + `<label><input type="checkbox" name="drafts"> Include drafts</label>`
+            + `<label for="sort">Sort</label><select id="sort" name="sort"><option>Newest</option><option>Oldest</option></select>`
+            + `<button>Search</button></form>`
+            + `<div id="row-1"><span>Alpha</span><button onclick="this.textContent='Editing'">Edit</button></div>`
+            + `<div id="row-2"><span>Beta</span><button onclick="document.getElementById('picked').textContent='row 2'">Edit</button></div>`
+            + `<p id="picked"></p>`,
+          );
+        case '/rec-results': {
+          const q = url.searchParams.get('q') ?? '';
+          const n = q.length;
+          return html(`<h1>Results</h1><p id="total">${n} results (${url.searchParams.get('sort')}${url.searchParams.get('drafts') ? ', drafts' : ''})</p>`);
+        }
+        case '/rec-pw':
+          return html(`<label>Secret <input type="password"></label><button>Go</button>`);
         case '/spa':
           return html(`<button onclick="history.pushState({}, '', '/spa/done')">Go</button>`);
         default:

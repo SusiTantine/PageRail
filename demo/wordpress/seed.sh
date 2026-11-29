@@ -28,6 +28,15 @@ wp plugin install classic-editor --activate
 wp option update classic-editor-replace classic
 wp option update classic-editor-allow-users disallow
 
+# A second administrator with a Chinese admin UI, for trying PageRail on a Chinese interface.
+# The site language and `admin` stay English, so the demo rails keep matching.
+wp language core install zh_CN
+wp language plugin install classic-editor zh_CN || true
+if ! wp user get zh_admin >/dev/null 2>&1; then
+  wp user create zh_admin zh_admin@example.test --role=administrator --user_pass=pagerail-demo
+fi
+wp user update zh_admin --locale=zh_CN
+
 # Remove default content, then add known seed posts
 wp post delete $(wp post list --post_type=post,page --format=ids) --force >/dev/null 2>&1 || true
 wp post create --post_type=post --post_status=publish --post_title="Hello PageRail" --post_content="Seed post one."

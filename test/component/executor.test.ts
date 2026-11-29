@@ -77,17 +77,64 @@ describe('happy path', () => {
     expect(r.ok).toBe(true);
   });
 
-  it('dismisses dialogs and keeps going', async () => {
-    const r = await run([
-      { goto: '/dialog' },
-      { click: { role: 'button', name: 'Alert' }, expect: { text: { locator: { css: '#o' }, equals: 'after alert' } } },
-    ]);
-    expect(r.ok).toBe(true);
-  });
-
   it('closes popups opened by the page', async () => {
     const r = await run([{ goto: '/popup' }, { click: { role: 'link', name: 'Open' } }]);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe('dialogs: answered only as declared', () => {
+  const out = (equals: string) => ({ text: { locator: { css: '#o' }, equals } });
+
+  it('accepts or dismisses a confirm as the step declares', async () => {
+    const click = { click: { role: 'button', name: 'Delete' } };
+    const yes = await run([{ goto: '/confirm' }, { ...click, dialog: { type: 'confirm', action: 'accept', message_contains: 'Delete item' }, expect: out('true') }]);
+    expect(yes.error).toBeUndefined();
+    const no = await run([{ goto: '/confirm' }, { ...click, dialog: { type: 'confirm', action: 'dismiss' }, expect: out('false') }]);
+    expect(no.error).toBeUndefined();
+  });
+
+  it('types the declared prompt text (templates allowed) and accepts an alert', async () => {
+    const r = await run([
+      { goto: '/prompt' },
+      { click: { role: 'button', name: 'Ask' }, dialog: { type: 'prompt', action: 'accept', prompt_text: '{{title}}' }, expect: out('hello') },
+      { goto: '/dialog' },
+      { click: { role: 'button', name: 'Alert' }, dialog: { type: 'alert', action: 'accept' }, expect: out('after alert') },
+    ]);
+    expect(r.error).toBeUndefined();
+  });
+
+  it('DIALOG_UNEXPECTED, quickly and without answering, for an undeclared dialog', async () => {
+    const t0 = Date.now();
+    const r = await run([{ goto: '/confirm' }, { click: { role: 'button', name: 'Delete' }, expect: out('true') }]);
+    expect(r.error).toMatchObject({ code: 'DIALOG_UNEXPECTED', step: 2 });
+    expect(r.error?.detail).not.toContain('Delete item'); // never echo page text
+    expect(Date.now() - t0).toBeLessThan(2500); // not a 3 s step timeout
+  });
+
+  it('DIALOG_UNEXPECTED when the type or message does not match, or a second dialog appears', async () => {
+    const click = { click: { role: 'button', name: 'Delete' } };
+    const wrongType = await run([{ goto: '/confirm' }, { ...click, dialog: { type: 'alert', action: 'accept' } }]);
+    expect(wrongType.error).toMatchObject({ code: 'DIALOG_UNEXPECTED', step: 2 });
+    const wrongText = await run([{ goto: '/confirm' }, { ...click, dialog: { type: 'confirm', action: 'accept', message_contains: 'Delete item 8' } }]);
+    expect(wrongText.error).toMatchObject({ code: 'DIALOG_UNEXPECTED', step: 2 });
+    const twice = await run([{ goto: '/twice' }, { click: { role: 'button', name: 'Twice' }, dialog: { type: 'alert', action: 'accept' }, expect: out('done') }]);
+    expect(twice.error).toMatchObject({ code: 'DIALOG_UNEXPECTED', step: 2 });
+  });
+
+  it('ASSERTION_FAILED when a declared dialog never appears', async () => {
+    const r = await run([{ goto: '/already' }, { click: { role: 'button', name: 'Noop' }, dialog: { type: 'confirm', action: 'accept' } }]);
+    expect(r.error).toMatchObject({ code: 'ASSERTION_FAILED', step: 2 });
+  });
+
+  it('beforeunload: leaving with unsaved changes needs a declaration', async () => {
+    const steps = (dialog?: object) => [
+      { goto: '/leave' },
+      { fill: { label: 'Draft' }, value: '{{title}}' },
+      { click: { role: 'link', name: 'Away' }, ...(dialog ? { dialog } : {}), expect: { url_matches: '/form$' } },
+    ];
+    expect((await run(steps({ type: 'beforeunload', action: 'accept' }))).error).toBeUndefined();
+    expect((await run(steps())).error).toMatchObject({ code: 'DIALOG_UNEXPECTED', step: 3 });
   });
 });
 

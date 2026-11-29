@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CallResult } from '../../src/gateway/result.js';
 import { openDb } from '../../src/store/db.js';
 import { Store } from '../../src/store/store.js';
+import { demoRailsDir } from '../demo-rails.js';
 
 const ORIGIN = 'http://localhost:8080';
 const COMPOSE = join('demo', 'wordpress', 'docker-compose.yml');
@@ -70,7 +71,7 @@ describe.skipIf(!enabled)('MCP over stdio + WordPress', () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [resolve('node_modules/tsx/dist/cli.mjs'), resolve('src/cli/index.ts'), 'mcp', '--rails', resolve('rails'), '--no-trace'],
+        args: [resolve('node_modules/tsx/dist/cli.mjs'), resolve('src/cli/index.ts'), 'mcp', '--rails', demoRailsDir(), '--no-trace'],
         env: { ...env, PAGERAIL_HOME: home },
         stderr: 'ignore',
       }),

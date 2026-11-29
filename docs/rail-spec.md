@@ -130,6 +130,7 @@ params:
 | 字段 | 说明 |
 |---|---|
 | `expect` | 动作之后必须满足的条件（第 4 节） |
+| `dialog` | 这一步会弹出的对话框以及怎么回答，见 3.2。没有声明的对话框会让调用停下 |
 | `commit` | `true` 表示"执行这一步就可能已产生副作用"。**第一个** commit 步骤是副作用边界，用于判定 `side_effect`（见架构文档 4.3）；**最后一个** commit 步骤的 `expect` 负责证明操作成功（R7 / R13） |
 | `timeout` | 覆盖本步骤的超时 |
 | `description` | 写给人看的说明，会出现在审计日志与错误信息中 |
@@ -171,6 +172,27 @@ export default defineAction({
 - `args` 中可以使用模板。Gateway 在**入队前**渲染并按动作声明的 schema 校验，不通过即 `INVALID_PARAMS`（`REJECTED`，不会产生副作用）。
 - `mutates: true` 的动作不能出现在 read rail 中；在 write / destructive rail 中，所在步骤必须标 `commit: true`，或位于第一个 commit 步骤之后（R15）。
 - 自定义动作同样适用公共字段 `expect`、`timeout`、`description`。
+
+### 3.2 对话框
+
+`alert` / `confirm` / `prompt` / `beforeunload`（离开有未保存修改的页面时的确认）可能是业务流程的一环，PageRail 不替作者选择答案：
+弹出对话框的步骤必须用 `dialog` 声明它，执行器只按声明回答。
+
+```yaml
+- click: { role: link, name: "Delete" }
+  commit: true
+  dialog:
+    type: confirm               # alert | confirm | prompt | beforeunload
+    action: accept              # accept（确定 / 离开）| dismiss（取消 / 留下）
+    message_contains: "确定删除"  # 可选：提示文字须包含这段（规范化后比较，可用模板）
+    # prompt_text: "{{name}}"   # 仅 type: prompt 且 action: accept：输入的内容（可用模板）
+```
+
+- 每个步骤最多声明一个对话框。对话框出现时，先核对类型和 `message_contains`，都满足才回答。
+- 以下情况**不回答**对话框，调用立即以 `DIALOG_UNEXPECTED` 停止：步骤没有声明；类型或提示文字不符；同一步骤中出现第二个对话框；步骤之外（如提取输出时）出现对话框。
+  错误信息只包含对话框类型和 rail 中的文字，不包含页面上的提示文字。
+- 声明了的对话框在步骤超时前没有出现 → `ASSERTION_FAILED`。
+- `dialog` 只能用于有动作的步骤（R18）。
 
 ## 4. 期望（Expect）
 
@@ -346,7 +368,7 @@ idempotency:
 ## 7. 模板
 
 - 语法只有 `{{param_name}}`，不支持表达式、过滤器、嵌套、默认值。
-- 可用位置：`goto`、`value`、`option`、定位器中的 `name` / `label` / `text` / `placeholder`、Expect 中的字符串、`custom` 的 `args`、`idempotency.key` 的各项。
+- 可用位置：`goto`、`value`、`option`、定位器中的 `name` / `label` / `text` / `placeholder`、Expect 中的字符串、`dialog` 的 `message_contains` / `prompt_text`、`custom` 的 `args`、`idempotency.key` 的各项。
 - 被引用的参数必须在 `required` 中，或声明了 `default`（R4），因此渲染时值总是存在。
 - `css` 定位器中**只允许插入 `minimum ≥ 0` 的 integer 参数**（如 `#post-{{post_id}}`）：值只含数字，无法改变选择器结构；插入其他类型为 error（R4）。
 - 插值规则：
@@ -381,6 +403,7 @@ idempotency:
 | R15 | E | `custom` 引用的动作必须已注册；`mutates: true` 的动作不能用于 read rail，且所在步骤须为 commit 步骤或位于其后 |
 | R16 | W | 使用了 `custom` 动作（提示审阅其实现） |
 | R17 | E | `number` 类型参数不能用于模板 |
+| R18 | E | `dialog` 只能用于有动作的步骤，不能用于 `assert` / `wait_for` |
 
 所有正则在运行时同样以 `u` 标志编译。
 

@@ -308,7 +308,7 @@ interface ExecResult {
   等不到元素时映射为 `LOCATOR_NOT_FOUND`。不在动作前单独调用 `count()` 判断，以免与页面重新渲染时短暂出现的重复元素产生竞争。
 - 参数值以**字面量**传入（`fill(value)`、`getByRole(..., { name: value, exact: true })`），不拼接进 CSS/XPath 字符串，因此不存在引号转义问题。
 - 步骤默认超时 10 秒，可在步骤上覆盖；没有任何固定 `sleep`。
-- 页面弹出的 `alert/confirm` 一律 dismiss 并记录。
+- 页面对话框（`alert` / `confirm` / `prompt` / `beforeunload`）只按当前步骤的 `dialog` 声明回答（rail-spec.md 3.2）。没有声明、类型或提示文字对不上、同一步出现第二个对话框时，**不回答它**，立即以 `DIALOG_UNEXPECTED` 停止（未回答的对话框会阻塞页面，因此不等步骤超时）；声明了却在步骤超时前没有出现，为 `ASSERTION_FAILED`。错误信息不包含对话框的文字。
 - 自定义动作（`custom`）在 `src/actions/` 中用 `defineAction` 注册，运行时只拿到当前 `page`、定位辅助函数和已校验的 `args`；
   与内置动作一样受域名锁、步骤超时、审计约束。规格见 rail-spec.md 3.1。
 
@@ -372,7 +372,122 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail pending` | 列出待审批项 |
 | `pagerail approve <id>` / `deny <id>` | 展示详情（含冲突对象实时状态）并要求交互确认（非 TTY 直接拒绝） |
 | `pagerail mcp` | 启动 MCP stdio 服务 |
-| `pagerail record <name>` | 录制并生成 rail.yaml 草稿 |
+| `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
+| `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
+| `pagerail draft try <name>` | 用作者确认的试跑数据真实执行一次草稿（需要交互式 TTY，可选） |
+| `pagerail draft accept <name>` | 审阅并启用 rail（需要交互式 TTY） |
+
+### 4.6 Recorder
+
+rail 的编写流程是：**作者录制一遍操作并讲解业务 → 作者自己的 Agent（如 Claude Code）根据录制和讲解编写 rail → PageRail 校验 → 作者审阅启用**。
+PageRail 本身不调用 LLM；执行路径同样不调用 LLM。录制器负责的是第一步：采集可靠的事实，并整理成给 Agent 的录制包（4.7）。
+
+`pagerail record <name> --risk read|write|destructive [--profile <p> | --origin <o>] [--start <path>] [--allow-origin <o> …] [--brief <file>]`
+
+**录制环境与执行环境一致**：同样的视口（1280×800）、同样的三层域名锁、弹出窗口直接关闭。
+
+**对话框不被干涉**：录制器给页面挂一个不作回答的对话框监听（否则 Playwright 会自动取消），对话框照常显示，由作者自己选择；
+录制器通过 CDP 的 `Page.javascriptDialogClosed` 读取作者的选择（确定 / 取消，prompt 的输入），记在该步骤上，并在 rail 草稿中生成对应的 `dialog` 声明。
+`--profile` 使用 `pagerail login` 保存的登录态，录制器本身不接触密码。`risk` 由作者给出，录制器不推断。
+
+**分工**
+
+| 来源 | 负责 |
+|---|---|
+| Playwright 自带的录制器（`npx playwright codegen` 背后的录制接口，挂在 PageRail 创建的 context 上） | 记录点击、双击、填写、勾选、下拉选择、按键、地址栏导航，并用 Playwright 自己的定位器生成器给出定位器 |
+| PageRail 注入脚本（`inject.ts`） | 讲解浮层；Alt+点击选取输出字段；扫描状态提示；上报"用户刚操作"的时间点和密码输入 |
+| PageRail Node 端（`record.ts`） | 网络请求与导航的采集与归属；定位器转换与收紧；清除密码；兜底记录非页面触发的导航 |
+
+Playwright 的录制接口是私有 API（`BrowserContext._enableRecorder`，`recorderMode: "api"`，输出 jsonl 格式的结构化定位器）。
+Playwright 版本在 package.json 中锁定；接口不存在时录制直接报错，录制器的组件测试断言具体的定位器形态，升级后格式一变就会失败。
+
+**讲解**：录制前后在终端写总体说明（或 `--brief` 指定文件）；录制中浏览器右下角的浮层（shadow DOM）可以给"最近一步"加说明，浮层会显示当前的最近一步是哪一步。
+浮层上的点击、输入在 window 捕获阶段被拦下，Playwright 的录制器（document 捕获阶段）和页面都看不到，因此不会被录成步骤。
+
+**定位器**
+
+1. Playwright 生成的定位器在生成时就是唯一的，但它默认使用不区分大小写的子串匹配（`exact: false`）。
+2. 转换为 rail 定位器：`role`（+ `name`）/ `label` / `placeholder` / `text` / `testid` / `css`，链式定位 `A >> B` 转为 `{ …B, within: A }`。
+   rail 不支持的形式（`nth` / `first` / `last`、过滤器、iframe、alt / title、xpath、带属性条件的 role）不做近似，记为"跳过"并提示手写。
+3. 收紧：在页面还没变化时，用 Playwright 确认去掉 `exact: false` 之后仍然恰好匹配到同一个元素（与录制器给出的原始 selector 指向的元素比对），确认则采用精确匹配。
+   同一文档中已确认过的相同定位器直接沿用（例如在刚填写的输入框里按回车）。
+4. 来不及确认（页面已跳转）时保留 Playwright 的原样形式 `exact: false`，它由 Playwright 保证唯一，只是匹配更宽松。
+
+输出字段（Alt+点击）和状态提示不是 Playwright 录制的对象，它们的定位器由注入脚本按第 2 节的优先级生成（不使用文字本身），同样经 Playwright 复核唯一性。
+
+**几类不进入步骤的操作**
+
+| 情况 | 处理 |
+|---|---|
+| 填写前为聚焦而点击输入框 / 下拉框 | 并入随后的 fill / select |
+| 在表单中按回车时浏览器隐式"点击"提交按钮 | 只保留回车这一步 |
+| 带 Ctrl / Shift / Meta 的点击、Enter / Tab / Escape 以外的按键、文件上传、拖拽、iframe 内的操作 | 跳过并写入 TODO |
+| 不是由页面内操作引起的导航（地址栏、刷新、脚本跳转） | 记为 `goto` 并标注 TODO；Playwright 录制器只报告浏览器界面里发起的导航，其余的由"距上一次用户操作超过 1.5 s"兜底 |
+
+**参数与密码**：录制到的填写值会交给编写 rail 的 Agent 判断是参数还是固定值；规则基线草稿把每个 fill 的值都设为参数（`--literal` 保留为字面量）。
+密码框的值不保留：Playwright 录制器上报后立即清空，录制文件、日志、录制包里都没有它。
+
+**证据归属**：主框架的导航、POST / PUT / PATCH / DELETE（表单提交或 xhr / fetch）、状态提示、对话框都带时间戳采集，录制结束后归到"当时最近的一步"。
+一步的时间取引起它的用户操作（pointerdown、回车等）的时刻，而不是 Playwright 上报的时刻，因此点击后立即发出的 POST 归属于这次点击。
+
+**规则基线草稿**（`build.ts`，纯函数）：录制包里附带一份按规则推断的草稿，作为 Agent 的起点，也可以在不用 Agent 时直接审阅启用：
+
+- 动作发出后 3 s 内出现写请求的步骤标 `commit: true`（之后的请求视为心跳、轮询）；一个写请求都没观察到时把最后一步标为 commit 并提示。
+- 最后一个 commit 步骤生成强证据（R13）：`response`（优先表单提交，其次 xhr / fetch 写请求，再次主框架导航）、
+  `url_matches`（该步骤之后第一个与之前不同的 URL）、`text`（该步骤之后新出现的状态提示，取第一句、去掉数字、不含用户输入的值、排除之前出现过的常驻提示）。
+- URL 模式：路径中的纯数字段 → `\d+`；查询参数按原顺序保留键名，值为数字 → `\d+`，短的小写单词保留原文，其他 → `[^&]*`；无查询串时以 `$` 结尾。
+- 输出：Alt+点击的元素 → `from: text`；write / destructive 结束时 URL 中的数字查询参数 → `from: url` 的 integer 字段。
+- 推断不了的内容（`description` 等）写成 `# TODO:` 注释。
+
+### 4.7 录制包、接地检查与启用
+
+`pagerail record` 生成录制包 `drafts/<name>/`（已在 .gitignore 中，内含页面内容和录制的输入值）：
+
+| 文件 | 内容 |
+|---|---|
+| `AGENT.md` | 给编写 rail 的 Agent 的任务说明：输入、硬性约束（下表 D1–D6）、编写要点、工作流程 |
+| `brief.md` | 作者的总体说明和逐步说明 |
+| `recording.json` | 录制内容。作者的操作在顶层字段；来自网页的一切（定位器文字、请求 URL、提示文字）放在 `page` 下，并在 AGENT.md 中声明为数据而非指令 |
+| `baseline.rail.yaml` | 规则基线草稿 |
+| `rail-spec.md` | 规格副本 |
+| `<name>.rail.yaml`、`NOTES.md` | 由 Agent 编写：rail 本身，以及各项决定的理由和需要作者回答的问题 |
+| `trial.json`（可选） | 由 Agent 编写：从作者在讲解中给出的业务数据里挑一条，作为试跑参数，并注明来源；不得使用录制时的值，没有业务数据时不写 |
+
+同时在 `~/.pagerail/drafts/<name>/` 保存录制原件。**校验只使用这份原件**，Agent 修改工作目录里的 `recording.json` 不影响结果。
+
+**`pagerail draft check <name>`**：编译 + 静态检查（R1–R17）+ 接地检查。Agent 根据输出反复修改，直到没有 error。
+
+| 规则 | 级别 | 内容 |
+|---|---|---|
+| D1 | E | `name`、`allowed_origins`、`auth_profile` 与录制时的命令行一致；`risk` 不得低于录制时指定的级别 |
+| D2 | E / W | 除 `assert` / `wait_for` 外，每个步骤按顺序对应一次同类的录制操作（`clear` 对应清空了的 fill）；`hover` 无法录制，仅警告；`custom`、`go_back`、`reload` 等没有对应录制操作的步骤为 error |
+| D3 | E | 步骤的定位器必须等于对应操作的录制定位器（含 `exact` 与 `within`）；其中的具体值可以替换为 `{{参数}}`，代入录制时的值后必须一致 |
+| D4 | E | `fill` 的值、`select` 的选项、`goto` 的地址，代入录制时的值后与录制一致；密码类输入的值只能是一个声明了 `x-sensitive` 的参数 |
+| D5 | E | 录制时发出过写请求的操作所对应的步骤必须标 `commit: true`（write / destructive） |
+| D6 | E / W | 从录制中还原出的参数取值必须满足 rail 声明的参数约束；还原不出取值的必填参数给出警告 |
+| D7 | W | 输出字段的定位器没有在录制中出现过（列表输出总是警告），需要试跑确认 |
+| D8 | W | 录制中的操作没有出现在 rail 里 |
+| D9 | E / W | 录制时弹出过对话框的步骤必须声明 `dialog`，`type` 和 `action` 与作者当时的选择一致，`message_contains` 是录制到的提示文字的一部分，`prompt_text` 与作者的输入一致；没弹出对话框的步骤不得声明（作者未回答就结束录制时，只对 action 给出警告） |
+
+参数取值的还原：把模板串转成正则（已知参数代入其值，未知参数为捕获组；`goto` 中按 URL 编码比较），与录制到的字符串匹配；
+同一参数在不同步骤中推出的值必须一致，否则该步骤不成立。
+
+**`pagerail draft try <name>`**（可选）：在启用前用**新的数据**真实执行一次草稿。录制时操作已经执行过一次，照搬录制的值会写入重复数据，也测不出参数化是否正确。
+
+1. 试跑数据的来源依次为：命令行 `-p key=value`；录制包中的 `trial.json`（展示给作者确认，不确认则改为逐项输入）；在终端逐项询问（提示类型与约束）。
+2. 按参数 schema 校验（错误信息不回显取值）。write / destructive rail 的试跑数据如果与录制时的数据幂等键相同，明确警告"会产生重复数据"，作者输入 `y` 才继续。
+3. 说明将在哪个站点真实执行哪一级风险的操作，作者确认后执行。执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。
+4. 显示返回数据，或错误码、所在步骤、副作用是否可能已发生以及执行记录（trace）的位置；结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希。
+
+**`pagerail draft accept <name>`**：只能在交互式终端运行（与 `approve` 相同的理由）。重新执行全部检查，展示 rail 原文、每一步对应的录制操作与作者的说明、
+warning、Agent 的 NOTES.md（全部经过控制字符转义），以及试跑情况（未试跑 / 成功 / 失败，试跑之后 rail 是否有修改），作者输入 `y` 后才写入 `rails/<name>.rail.yaml`。试跑不是启用的前提。
+`--baseline` 审阅并启用规则基线草稿，用于不借助 Agent 的场景。
+
+**信任边界**：
+- 页面内容会通过录制包进入编写 rail 的 Agent。接地检查保证 Agent 写出的 rail 只能做录制中真实发生过的操作、访问录制时指定的站点；
+  `description`、参数约束、期望和输出的合理性仍由作者在 accept 时审阅。
+- 注入脚本运行在页面自己的 JS 环境里，页面可以伪造输出字段和状态提示的上报，但不能伪造步骤（步骤只来自 Playwright 的录制器）。
+- 编写 rail 的 Agent 如果能直接写 `rails/` 目录，就绕过了 accept；这一步依赖作者对自己 Agent 的权限管理。
 
 ## 5. 返回信封与错误码
 
@@ -409,6 +524,7 @@ interface CallResult {
 | `LOCATOR_NOT_FOUND` | FAILED | 元素不存在 | 停止，告知用户页面可能已变化 |
 | `LOCATOR_AMBIGUOUS` | FAILED | 元素匹配多于 1 个 | 同上 |
 | `ASSERTION_FAILED` | FAILED | 步骤后置期望未满足 | 看 `side_effect` 决定是否需要人工核实 |
+| `DIALOG_UNEXPECTED` | FAILED | 页面弹出了 rail 没有声明（或与声明不符）的对话框，未作回答 | 看 `side_effect`；需要作者在 rail 中声明该对话框 |
 | `DOMAIN_BLOCKED` | FAILED | 主框架试图导航到白名单外 | 停止 |
 | `AUTH_EXPIRED` | FAILED | 登录态失效 | 让用户执行 `pagerail login` |
 | `TIMEOUT` | FAILED | 排队等待超时（`side_effect: none`），或执行超时 | 看 `side_effect` |
@@ -471,7 +587,7 @@ PageRail/
     store/       db.ts  migrations/  lease.ts
     mcp/         server.ts
     cli/         index.ts  commands/*.ts
-    recorder/    record.ts  inject.ts  to-yaml.ts
+    recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts  bundle.ts  draft.ts
     types.ts     # CallResult / ErrorCode / CompiledRail …
   rails/         wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
   demo/wordpress/ docker-compose.yml  seed/  reset.sh
@@ -499,9 +615,11 @@ PageRail/
 
 | 层次 | 内容 | 环境 |
 |---|---|---|
-| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定 | 无浏览器 |
+| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D8 | 无浏览器 |
 | 组件 | Executor 对着**本地静态夹具页面**（`test/fixtures/*.html`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
+| 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；讲解浮层与 Alt+点击不被录入、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
 | 集成 | 三条 WordPress rail 的端到端调用（经 MCP 客户端） | Docker WordPress |
+| 集成 | 在 WordPress 上录制"新建草稿"，草稿换标题回放，用 wp-cli 核对 | Docker WordPress |
 | 故障注入 | 页面改版、重复元素、跨域跳转、登录失效、重复调用、跨进程并发、进程崩溃、非法参数等异常场景，断言"停下且无副作用" | 夹具页 + Docker WordPress |
 | 实验 | 注入对比实验 | Docker WordPress + 真实 LLM |
 

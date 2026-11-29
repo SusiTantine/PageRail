@@ -13,4 +13,6 @@ export const paths = {
   stateDb: () => join(pagerailHome(), 'state.db'),
   auditDir: () => join(pagerailHome(), 'audit'),
   tracesDir: () => join(pagerailHome(), 'traces'),
+  /** Authoritative copies of recordings (the workspace copy given to the authoring agent may be edited). */
+  draftRecord: (name: string) => join(pagerailHome(), 'drafts', name),
 };

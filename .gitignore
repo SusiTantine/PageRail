@@ -21,3 +21,6 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Authoring bundles from pagerail record (contain page content and typed values)
+drafts/

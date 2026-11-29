@@ -263,3 +263,20 @@ describe('R14 / R15 / R16', () => {
     expect(errors(diagnostics(withCustom, { actions }))).toEqual([]);
   });
 });
+
+describe('R18 dialog declarations', () => {
+  it('allows a dialog on an action step, with templates in its strings', () => {
+    const ds = diagnostics((r) => {
+      r.steps[2].dialog = { type: 'confirm', action: 'accept', message_contains: 'Save {{title}}?' };
+    });
+    expect(errors(ds)).toEqual([]);
+  });
+  it('rejects a dialog on assert / wait_for, unknown parameters and malformed declarations', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, { assert: { visible: { label: 'Title' } }, dialog: { type: 'alert', action: 'accept' } })))).toContain('R18');
+    expect(errors(diagnostics((r) => (r.steps[2].dialog = { type: 'confirm', action: 'accept', message_contains: '{{nope}}' })))).toContain('R4');
+    // prompt_text only for an accepted prompt; type and action are required
+    expect(errors(diagnostics((r) => (r.steps[2].dialog = { type: 'confirm', action: 'accept', prompt_text: 'x' })))).toContain('SCHEMA');
+    expect(errors(diagnostics((r) => (r.steps[2].dialog = { type: 'prompt', action: 'dismiss', prompt_text: 'x' })))).toContain('SCHEMA');
+    expect(errors(diagnostics((r) => (r.steps[2].dialog = { type: 'confirm' })))).toContain('SCHEMA');
+  });
+});

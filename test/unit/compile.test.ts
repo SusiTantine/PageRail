@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileRailDir, compileRailObject } from '../../src/spec/compile.js';
+import { demoRailsDir } from '../demo-rails.js';
 
 const rail = () =>
   compileRailObject({
@@ -86,7 +87,7 @@ describe('outputSchema', () => {
 
 describe('demo rails', () => {
   it('all compile; only the expected css warning remains', () => {
-    const { rails, failures } = compileRailDir('rails', { profiles: null });
+    const { rails, failures } = compileRailDir(demoRailsDir(), { profiles: null });
     expect(failures.map((f) => f.message)).toEqual([]);
     expect(rails.map((r) => r.doc.name).sort()).toEqual(['wp_create_draft', 'wp_search_posts', 'wp_trash_post']);
     for (const r of rails) expect(r.warnings.map((w) => w.rule)).toEqual(['R9']);

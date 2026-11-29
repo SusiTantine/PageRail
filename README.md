@@ -3,7 +3,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务，以及 CLI `check` / `run` / `mcp` / `login` / `pending` / `approve` / `deny`。录制器（`pagerail record`）与注入对比实验尚未实现。
+**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `pending` / `approve` / `deny`。注入对比实验尚未实现。
 
 ---
 
@@ -111,6 +111,15 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
 Docker 运行 WordPress（英文界面 + Classic Editor），演示 rail：
 `wp_search_posts`（read）、`wp_create_draft`（write）、`wp_trash_post`（destructive）。
 
+| 账号 | 密码 | 后台语言 | 用途 |
+|---|---|---|---|
+| `admin` | `pagerail-demo` | 英文 | 演示 rail 与端到端测试（rail 按英文界面文字定位） |
+| `zh_admin` | `pagerail-demo` | 中文 | 在中文界面上试用，例如录制自己的 rail |
+
+使用中文账号时，用一个单独的 profile 登录，例如：
+`npx tsx src/cli/index.ts login wp_zh --origin http://localhost:8080 --login-url-pattern '/wp-login\.php' --start /wp-admin/`，
+在浏览器里用 `zh_admin` 登录；之后 `record … --profile wp_zh`。这样录出的 rail 定位的是中文文字（如"添加标题""保存草稿"），只适用于中文账号。
+
 ## 快速上手
 
 需要 Node.js ≥ 22 和 Docker。
@@ -127,6 +136,38 @@ npx tsx src/cli/index.ts check rails
 npx tsx src/cli/index.ts run wp_create_draft -p "title=Hello from PageRail"
 npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 ```
+
+### 录制 rail（录制 + 讲解，由你的 Agent 编写）
+
+你把操作做一遍，并讲清楚业务；你自己的 Agent（如 Claude Code）据此编写 rail；PageRail 负责把关。
+
+```bash
+# 1. 录制：先在终端讲讲这个操作，再在浏览器里做一遍
+#    右下角浮层可以给刚做的那一步加说明；按住 Alt 点击元素可把它的文字加为输出字段
+npx tsx src/cli/index.ts record wp_my_draft --risk write --profile wp_admin --start /wp-admin/post-new.php
+
+# 2. 让你的 Agent 阅读 drafts/wp_my_draft/AGENT.md，编写 drafts/wp_my_draft/wp_my_draft.rail.yaml，
+#    并用下面的命令检查、修改，直到没有 error
+npx tsx src/cli/index.ts draft check wp_my_draft
+
+# 3. （可选）你本人用一组新的数据试跑一次：会真实操作网站
+npx tsx src/cli/index.ts draft try wp_my_draft
+
+# 4. 你本人审阅并启用（只能在交互式终端运行）
+npx tsx src/cli/index.ts draft accept wp_my_draft
+```
+
+- **录制**：
+  - 操作和定位器由 Playwright 自带的录制器生成（与 `playwright codegen` 相同），并转换成 rail 格式、尽量收紧为精确匹配；
+  - 录制时的视口、域名锁、新窗口处理与执行时相同；页面弹出的对话框不被干涉，由你自己选择，你的选择会写成 rail 中的 `dialog` 声明（执行时只按声明回答，没声明的对话框会让调用停下）；
+  - PageRail 另外采集每一步的网络请求、导航和状态提示，作为 commit 和强证据的依据；
+  - 密码不录制。
+- **录制包**（`drafts/<name>/`，已加入 .gitignore）包括：给 Agent 的说明 `AGENT.md`、你的讲解、结构化录制（来自网页的内容单独标注为不可信数据）、一份按规则推断的基线草稿，以及规格副本。
+- **`draft check`** 除静态检查外还做接地检查：Agent 写的 rail 只能做录制中真实发生过的操作、使用录到的定位器、访问录制时指定的站点；发过写请求的步骤必须标 commit；参数约束要能接受录制时的真实取值。校验依据是保存在 `~/.pagerail/drafts/` 的录制原件。
+- **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`，先给你确认），或者逐项问你；如果和录制时的数据重复，会先警告。
+- **`draft accept`** 展示 rail、每一步对应的录制操作和你的说明、Agent 写的理由以及试跑情况，你确认后才写入 `rails/`。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
+
+规则详见 [架构设计 4.6–4.7](docs/architecture.md#46-recorder)。
 
 ### 接入 Agent（MCP）
 
@@ -156,8 +197,8 @@ npx tsx src/cli/index.ts deny K7Q2M9XD      # 拒绝；10 分钟内相同操作�
 ### 测试
 
 ```bash
-npm test            # 单元测试 + Executor 组件测试（本地夹具站点，无需 Docker）
-npm run test:wp     # 对 Docker WordPress 的端到端测试，用 wp-cli 直接查库判定结果
+npm test            # 单元测试 + Executor / 录制器组件测试（本地夹具站点，无需 Docker）
+npm run test:wp     # 对 Docker WordPress 的端到端测试（含录制→回放），用 wp-cli 直接查库判定结果
 ```
 
 `npm run wp:reset` 会把数据库恢复到初始快照；恢复后原登录会话失效，需要重新 `login`。

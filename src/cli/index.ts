@@ -14,6 +14,7 @@ import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
+import { registerRecordCommands } from './record-commands.js';
 import type { CallRow } from '../store/db.js';
 
 const program = new Command();
@@ -273,6 +274,9 @@ program
     const n = finalState.cookies.filter((c) => host.endsWith(c.domain.replace(/^\./, ''))).length;
     console.log(`已保存登录态到 ${statePath}（该站点 cookie ${n} 个）`);
   });
+
+// ---------------------------------------------------------------- record / draft
+registerRecordCommands(program);
 
 program.parseAsync().catch((e: Error) => {
   console.error(e.message);

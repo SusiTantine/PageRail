@@ -8,7 +8,7 @@ import type { ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult } from '../executor/executor.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
-import { render } from '../spec/template.js';
+import { idempotencyValues } from '../spec/idempotency.js';
 import type { ApprovalReason, ApprovalRow, CallRow, CallState } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { type AuditLog, redact } from './audit.js';
@@ -271,12 +271,8 @@ export class Gateway {
 
   /** Idempotency key (architecture.md 4.2(3)); null for read rails. */
   keyHash(rail: CompiledRail, params: Record<string, unknown>): string | null {
-    if (!rail.idempotency) return null;
-    const nfc = (v: unknown) => (typeof v === 'string' ? v.normalize('NFC') : v);
-    const values = rail.idempotency.keyTemplates
-      ? rail.idempotency.keyTemplates.map((t) => nfc(render(t, params, 'literal')))
-      : Object.keys(rail.doc.params.properties).sort().map((k) => nfc(params[k] ?? null));
-    return sha256(JSON.stringify([rail.doc.name, ...values]));
+    const values = idempotencyValues(rail, params);
+    return values ? sha256(JSON.stringify([rail.doc.name, ...values])) : null;
   }
 
   /** Seconds to wait, or null if not limited. */

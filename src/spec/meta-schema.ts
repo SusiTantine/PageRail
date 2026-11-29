@@ -136,6 +136,20 @@ const step = {
     key: { enum: ['Enter', 'Tab', 'Escape'] },
     args: { type: 'object' },
     expect: { $ref: '#/definitions/expect' },
+    dialog: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'action'],
+      properties: {
+        type: { enum: ['alert', 'confirm', 'prompt', 'beforeunload'] },
+        action: { enum: ['accept', 'dismiss'] },
+        message_contains: nonEmpty,
+        prompt_text: str,
+      },
+      // prompt_text only makes sense for an accepted prompt
+      if: { required: ['prompt_text'] },
+      then: { properties: { type: { const: 'prompt' }, action: { const: 'accept' } } },
+    },
     commit: { type: 'boolean' },
     timeout: duration,
     description: { type: 'string', maxLength: 200 },

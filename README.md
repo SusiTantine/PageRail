@@ -36,14 +36,14 @@ PageRail 对 Agent 承诺以下行为，每一条都配有自动化测试：
 - **G3 域名锁**：浏览器只能访问 rail 声明的 origin，其他请求在网络层被拦截；经服务器重定向绕过拦截的请求会被检测到，调用立即停止。
 - **G4 凭证隔离**：登录态由人手动登录后保存在本地，Agent 看不到、拿不到、也不会出现在任何返回值和日志中。
 - **G5 输出收窄**：返回给 Agent 的只有声明过的、类型确定、长度有限的字段，并标注为"来自页面、不可信"。
-- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截，由用户在终端里决定是否放行；Agent 无法自行批准。
+- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截，由用户在弹出的审批窗口里决定是否放行；Agent 无法自行批准。
 - **G7 结果可追责**：每次调用写入审计日志；失败时告诉 Agent 副作用是否可能已发生（`side_effect: none | unknown | committed`）。
 
 ## 怎么工作
 
 ```
             作者（人）                                       用户（人）
-               │ 录制/手写                                       │ pagerail approve <id>
+               │ 录制/手写                                       │ 审批窗口：批准 / 拒绝
                ▼                                                 ▼
           rail.yaml ──编译+静态检查──► 已编译的 rail    调用记录 / 队列 / 审批（本地 SQLite）
                                          │                       ▲
@@ -95,7 +95,7 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
   "status": "PENDING_APPROVAL",
   "side_effect": "none",
   "data": null,
-  "error": { "code": "COLLISION_PENDING", "message": "10 分钟内已执行过相同操作，需要用户确认。请让用户在终端执行：pagerail approve K7Q2M9XD" },
+  "error": { "code": "COLLISION_PENDING", "message": "10 分钟内已执行过相同操作，需要用户确认。已在用户电脑上弹出确认窗口（审批 K7Q2M9XD）：请告诉用户在窗口中批准或拒绝，用户批准后带 _approval_id=K7Q2M9XD 重试。" },
   "approval": {
     "id": "K7Q2M9XD",
     "reasons": ["collision"],
@@ -143,7 +143,7 @@ npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 
 ```bash
 # 1. 录制：先在终端讲讲这个操作，再在浏览器里做一遍
-#    旁边的 Playwright Inspector 窗口实时显示录下的步骤代码（--no-inspector 不打开）
+#    旁边的 Playwright Inspector 窗口实时显示录下的步骤代码（默认打开；只有你明确要求时，Agent 才会加 --no-inspector 不打开它）
 #    按住 Alt 点击元素可把它的文字加为输出字段
 npx tsx src/cli/index.ts record wp_my_draft --risk write --profile wp_admin --start /wp-admin/post-new.php
 
@@ -155,7 +155,7 @@ npx tsx src/cli/index.ts draft check wp_my_draft
 #    都会打开浏览器窗口，你在窗口里点“开始试跑”后才执行
 npx tsx src/cli/index.ts draft try wp_my_draft
 
-# 4. 你本人审阅并启用（只能在交互式终端运行）
+# 4. 启用：Agent 向你说明 rail 的内容并征得你同意后运行；你也可以自己在终端里审阅后确认
 npx tsx src/cli/index.ts draft accept wp_my_draft
 ```
 
@@ -166,8 +166,8 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
   - 密码不录制。
 - **录制包**（`drafts/<name>/`，已加入 .gitignore）包括：给 Agent 的说明 `AGENT.md`、你的讲解、结构化录制（来自网页的内容单独标注为不可信数据）、一份按规则推断的基线草稿，以及规格副本。
 - **`draft check`** 除静态检查外还做接地检查：Agent 写的 rail 只能做录制中真实发生过的操作、使用录到的定位器、访问录制时指定的站点；发过写请求的步骤必须标 commit；参数约束要能接受录制时的真实取值。校验依据是保存在 `~/.pagerail/drafts/` 的录制原件。
-- **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`），或者逐项问你；如果和录制时的数据重复，会先警告（由 Agent 运行时直接拒绝）。Agent 可以发起试跑，但要先在对话里征得你同意；试跑总在你看得见的浏览器窗口里进行，窗口先显示要执行的内容，你点击“开始试跑”后才执行，结束后窗口保留到你关闭。
-- **`draft accept`** 展示 rail、每一步对应的录制操作和你的说明、Agent 写的理由以及试跑情况，你确认后才写入 `rails/`。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
+- **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`），或者逐项问你；如果和录制时的数据重复，会先警告（由 Agent 运行时直接拒绝）。Agent 可以发起试跑，但要先在对话里征得你同意；试跑总在你看得见的浏览器窗口里进行，窗口先显示要执行的内容，你点击“开始试跑”后才执行，结束后最终页面停留几秒，窗口自动关闭，结果报告给你或 Agent。
+- **`draft accept`** 重新检查后把 rail 写入 `rails/`：通常由 Agent 在向你说明 rail 做什么、风险、试跑结果并得到你同意后运行；你也可以在终端里运行，审阅 rail、每一步对应的录制操作、Agent 写的理由以及试跑情况后确认。启用后重启（或重新连接）MCP 服务即可调用。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
 
 规则详见 [架构设计 4.6–4.7](docs/architecture.md#46-recorder)。
 
@@ -186,15 +186,18 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
 }
 ```
 
-每个 rail 是一个 tool。Agent 遇到 `COLLISION_PENDING` / `APPROVAL_REQUIRED` 时会拿到审批 ID，由你在自己的终端里决定：
+每个 rail 是一个 tool。破坏性操作，或者和之前的操作重复（正在进行、刚刚成功过、上次结果不明）时，调用会先被拦下，并在你的电脑上弹出一个确认窗口：
+窗口里列出要执行的操作、原因、参数（敏感参数打码）以及之前那次相同操作的实时状态和结果，你点"批准"或"拒绝"。只有你在窗口里的真实点击才算数，Agent 不能替你批准。
+
+批准后（15 分钟内有效），Agent 带上 `_approval_id` 重试同一操作即可放行一次；拒绝后 10 分钟内相同操作会被直接拒绝。关掉窗口不算决定，Agent 再次重试时窗口会重新弹出。
+
+习惯终端的话，也可以不用窗口（只能在交互式终端中运行）：
 
 ```bash
 npx tsx src/cli/index.ts pending            # 查看待审批项
 npx tsx src/cli/index.ts approve K7Q2M9XD   # 查看参数与冲突对象的实时状态，输入 y 确认
-npx tsx src/cli/index.ts deny K7Q2M9XD      # 拒绝；10 分钟内相同操作会被直接拒绝
+npx tsx src/cli/index.ts deny K7Q2M9XD      # 拒绝
 ```
-
-批准后，Agent 带上 `_approval_id` 重试同一操作即可放行一次。`approve` 只能在交互式终端中运行。
 
 ### 测试
 

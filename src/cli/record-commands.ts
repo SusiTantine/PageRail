@@ -4,7 +4,8 @@
  *   record  → the author records once and explains the business; writes the authoring bundle drafts/<name>/
  *   (the author's own agent writes drafts/<name>/<name>.rail.yaml following AGENT.md)
  *   check   → compile + static checks + grounding against the recording; the agent iterates on this
- *   accept  → the author reviews in an interactive terminal; only then the rail goes to rails/
+ *   try     → a trial run in a visible browser, after the person clicks "开始试跑" there
+ *   accept  → the rail goes to rails/: reviewed in a terminal, or run by the agent once the author agreed in the chat
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -84,7 +85,7 @@ export function registerRecordCommands(program: Command): void {
     .option('--literal', 'baseline draft: keep typed values as literals instead of parameters')
     .option('--force', 'overwrite an existing bundle')
     .option('--channel <channel>', 'browser channel, e.g. msedge')
-    .option('--no-inspector', 'do not open Playwright Inspector (the window showing the recorded steps as code)')
+    .option('--no-inspector', 'do not open Playwright Inspector, the window showing the recorded steps as code. Only when the user explicitly asks for it: an agent starting the recording must not add this on its own')
     .description('record the operation once and explain it; writes an authoring bundle for your agent to turn into a rail')
     .action(async (name: string, opts: {
       risk: string; profile?: string; origin?: string; allowOrigin: string[]; start: string; brief?: string;
@@ -164,8 +165,8 @@ export function registerRecordCommands(program: Command): void {
       console.log('下一步：');
       console.log(`  1. 让你的 Agent 阅读 ${join(dir, 'AGENT.md')}，按要求编写 ${join(dir, `${name}.rail.yaml`)}`);
       console.log(`  2. Agent 用 ${cli} draft check ${name} 检查并修改，直到没有 error`);
-      console.log(`  3. （可选）你本人运行 ${cli} draft try ${name} 用新的数据试跑一次`);
-      console.log(`  4. 你本人运行 ${cli} draft accept ${name} 审阅并启用`);
+      console.log(`  3. （可选）用新的数据试跑一次：${cli} draft try ${name}，在弹出的浏览器窗口里点击确认后执行（Agent 征得你同意后也可以发起）`);
+      console.log(`  4. 启用：${cli} draft accept ${name}（Agent 征得你同意后运行，或你在终端里审阅后确认）`);
       console.log(`  （不用 Agent 时：${cli} draft accept ${name} --baseline 审阅录制器自己的草稿）`);
     });
 
@@ -183,7 +184,7 @@ export function registerRecordCommands(program: Command): void {
       printDiagnostics(c);
       const errors = c.diagnostics.filter((d) => d.level === 'error').length;
       const warnings = c.diagnostics.length - errors;
-      console.log(c.ok ? `通过（${warnings} 条 warning）。请作者运行 draft accept ${name} 审阅。` : `未通过：${errors} 条 error，${warnings} 条 warning。`);
+      console.log(c.ok ? `通过（${warnings} 条 warning）。征得作者同意后用 draft accept ${name} 启用。` : `未通过：${errors} 条 error，${warnings} 条 warning。`);
       process.exitCode = c.ok ? 0 : 1;
     });
 
@@ -310,7 +311,7 @@ export function registerRecordCommands(program: Command): void {
         });
         if (r.ok) {
           say(`试跑成功。返回数据：${displayJson(r.data ?? {})}`);
-          say(`请作者确认网站上的结果符合预期，然后由作者本人运行 ${cliPrefix()} draft accept ${name}。`);
+          say(`请作者确认网站上的结果符合预期；作者同意后用 ${cliPrefix()} draft accept ${name} 启用。`);
           return finish('ok', { data: r.data ?? {} }, 0);
         }
         const side = r.committed ? '可能已经改动了网站数据，请到网站上核实' : '还没有到提交步骤，网站数据没有改动';
@@ -332,21 +333,43 @@ export function registerRecordCommands(program: Command): void {
     .option('--rails <dir>', 'rails directory', 'rails')
     .option('--baseline', "accept the recorder's baseline draft instead of the agent's")
     .option('--force', 'overwrite an existing rail')
-    .description('review the draft and enable it (interactive terminal only)')
+    .description('enable the draft as a rail: in a terminal you review it and confirm; your agent runs it after asking you in the chat')
     .action(async (name: string, opts: { drafts: string; rails: string; baseline?: boolean; force?: boolean }) => {
-      if (!process.stdin.isTTY || !process.stdout.isTTY) {
-        console.error('pagerail draft accept 必须由作者本人在交互式终端中运行。');
-        process.exitCode = 2;
-        return;
-      }
+      // In a terminal the author reviews everything and types y. Without one, the author's agent runs it
+      // after the author agreed in the chat (AGENT.md); the result is a JSON line on stdout.
+      const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
+      const say = (line: string) => (tty ? console.log(line) : console.error(line));
+      const finish = (status: string, extra: Record<string, unknown>, code: number) => {
+        if (!tty) console.log(JSON.stringify({ status, ...extra }));
+        process.exitCode = code;
+      };
       const out = join(opts.rails, `${name}.rail.yaml`);
-      if (existsSync(out) && !opts.force) throw new Error(`${out} 已存在；用 --force 覆盖`);
+      if (existsSync(out) && !opts.force) {
+        say(`${out} 已存在；用 --force 覆盖`);
+        return finish('exists', { file: out }, 1);
+      }
       const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), ...(opts.baseline ? { baseline: true } : {}) });
       if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
-        printDiagnostics(c);
-        console.error('检查未通过，不能启用。');
-        process.exitCode = 1;
-        return;
+        if (tty) printDiagnostics(c);
+        say('检查未通过，不能启用。');
+        return finish('check_failed', { errors: c.diagnostics.filter((d) => d.level === 'error').length }, 1);
+      }
+      const trial = loadTrialResult(name);
+      const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
+      const enable = () => {
+        mkdirSync(opts.rails, { recursive: true });
+        writeFileSync(out, c.source as string);
+        say(`已启用：${out}。重启 PageRail 的 MCP 服务（或在 Agent 中重新连接它）后，Agent 就能调用这个 rail；`
+          + '调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
+      };
+      if (!tty) {
+        enable();
+        return finish('accepted', {
+          file: out,
+          risk: c.rail.doc.risk,
+          warnings: c.diagnostics.filter((d) => d.level === 'warning').length,
+          trial: trial ? { ok: trial.ok, changed_since: trialChanged, ...(trial.code ? { code: trial.code } : {}) } : null,
+        }, 0);
       }
 
       const show = (s: string) => s.split('\n').map(escapeUnsafe).join('\n');
@@ -371,12 +394,11 @@ export function registerRecordCommands(program: Command): void {
         console.log('===== Agent 的说明（NOTES.md） =====');
         console.log(show(readFileSync(notesFile, 'utf8').slice(0, 8000)));
       }
-      const trial = loadTrialResult(name);
       const tried = !trial
         ? `还没有试跑（可以先运行 ${cliPrefix()} draft try ${name}）`
         : `${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
           + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`
-          + (trial.railSha256 !== sourceHash(c.source) ? '；试跑之后 rail 有修改' : '');
+          + (trialChanged ? '；试跑之后 rail 有修改' : '');
       console.log('==========');
       console.log(`试跑：${tried}`);
       console.log(`risk: ${c.rail.doc.risk}　参数: ${Object.keys(c.rail.doc.params.properties).join(', ') || '（无）'}　commit 步骤: ${c.rail.doc.steps.flatMap((s, i) => (s.commit ? [i + 1] : [])).join(', ') || '（无）'}`);
@@ -385,8 +407,6 @@ export function registerRecordCommands(program: Command): void {
       const answer = await rl.question(`确认启用为 ${out}？输入 y 确认，其他任意输入取消：`);
       rl.close();
       if (answer.trim().toLowerCase() !== 'y') return void console.log('已取消，未做任何更改。');
-      mkdirSync(opts.rails, { recursive: true });
-      writeFileSync(out, c.source);
-      console.log(`已启用：${out}。Agent 现在可以通过 MCP 调用它（调用时同样经过 Gateway 的校验、限流、碰撞与审批）。`);
+      enable();
     });
 }

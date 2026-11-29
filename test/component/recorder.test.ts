@@ -299,10 +299,10 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       expect(loadTrialResult(meta.name)).toMatchObject({ ok: true, committed: true, startedBy: 'agent' });
 
       // started by the agent (no terminal): JSON on stdout, trial.json only, a repeat of the recording refused
-      const tryCli = (): { code: number | undefined; json: unknown } => {
+      const draftCli = (...args: string[]): { code: number | undefined; json: unknown } => {
         const lastLine = (s: string) => JSON.parse(s.trim().split('\n').at(-1) ?? '') as unknown;
         try {
-          const stdout = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', 'try', meta.name, '--drafts', drafts], {
+          const stdout = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', ...args, meta.name, '--drafts', drafts], {
             env: { ...process.env, PAGERAIL_HOME: home }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
           });
           return { code: 0, json: lastLine(stdout) };
@@ -312,9 +312,18 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
         }
       };
       writeFileSync(join(bundle, 'trial.json'), JSON.stringify({ params: { title: 'hello' } }));
-      expect(tryCli()).toEqual({ code: 1, json: { status: 'duplicates_recording' } });
+      expect(draftCli('try')).toEqual({ code: 1, json: { status: 'duplicates_recording' } });
       rmSync(join(bundle, 'trial.json'));
-      expect(tryCli()).toEqual({ code: 2, json: { status: 'no_trial_data' } });
+      expect(draftCli('try')).toEqual({ code: 2, json: { status: 'no_trial_data' } });
+
+      // enabled by the agent (after the author agreed in the chat): checks again, writes rails/, reports the trial
+      const railsDir = mkdtempSync(join(tmpdir(), 'pagerail-rails-'));
+      expect(draftCli('accept', '--rails', railsDir)).toEqual({
+        code: 0,
+        json: { status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, trial: { ok: true, changed_since: false } },
+      });
+      expect(readFileSync(join(railsDir, 'fixture_save.rail.yaml'), 'utf8')).toBe(good.source);
+      expect(draftCli('accept', '--rails', railsDir)).toMatchObject({ code: 1, json: { status: 'exists' } });
 
       // an agent that adds a step nobody recorded and widens the origins
       const bad = structuredClone(doc);

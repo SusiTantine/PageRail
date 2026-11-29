@@ -25,6 +25,7 @@ Draft · 2026-11-29
 │        ▼                                                                │
 │  ┌─────────── 进程 A：pagerail mcp ───────────┐                         │
 │  │ MCP 适配层 ─► Gateway ─► Executor ─► Chromium │──► 目标网站          │
+│  │            需要审批时 ─► 审批窗口（有头浏览器）│◄── 用户点击批准/拒绝 │
 │  └──────────────────┬─────────────────────────┘                         │
 │                     │                                                   │
 │  ┌──── 进程 B：pagerail run（开发调试）────┐   同样经过 Gateway/Executor  │
@@ -33,13 +34,13 @@ Draft · 2026-11-29
 │            ~/.pagerail/state.db（SQLite, WAL）                           │
 │                     ▲ 读写                                              │
 │  ┌──── 进程 C：pagerail approve / deny / pending ────┐                  │
-│  │ 用户在自己的终端里运行（需要交互式 TTY）           │                  │
+│  │ 审批的终端方式（备用，需要交互式 TTY）             │                  │
 │  └───────────────────────────────────────────────────┘                  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 所有进程通过同一个 SQLite 文件共享状态：调用记录（同时充当幂等记录和全局队列）、执行锁、审批、限流计数。
-之所以选 SQLite 而不是内存：审批由另一个进程写入；CLI 和 MCP 两个进程都可能执行调用，"全局串行"和"碰撞检测"必须跨进程成立。
+之所以选 SQLite 而不是内存：审批可能由另一个进程写入（终端方式）；CLI 和 MCP 两个进程都可能执行调用，"全局串行"和"碰撞检测"必须跨进程成立。
 SQLite 自带跨进程锁和原子事务。
 
 ### 组件一览
@@ -100,10 +101,10 @@ Executor 不知道 Gateway 的存在，可以单独测试；Gateway 通过接口
 - 取消只在排队阶段生效。一旦进入 `running` 就执行到结束或超时，不在操作中途打断，以免制造"做了一半"的状态。
 - read rail 同样写调用记录（参与全局排队），但没有幂等键，不参与碰撞判断。
 
-### 3.2 时序（碰撞 → 用户批准 → 重试）
+### 3.2 时序（碰撞 → 用户在审批窗口中批准 → 重试）
 
 ```
-Agent            MCP/Gateway                  Store                用户终端
+Agent            MCP/Gateway                  Store                审批窗口
   │ call(title=A)    │                           │                      │
   │─────────────────►│ 校验/限流/入队事务：无碰撞   │ call#1 queued        │
   │                  │ 执行 … SUCCEEDED           │ call#1 succeeded     │
@@ -111,10 +112,10 @@ Agent            MCP/Gateway                  Store                用户终端
   │ call(title=A)    │                           │                      │
   │─────────────────►│ 入队事务：碰撞 call#1        │                      │
   │                  │ 创建审批 K7Q2M9XD(pending) │                      │
+  │                  │ 弹出审批窗口 ──────────────────────────────────►│ 显示 call#1 的实时状态与结果
   │◄─────────────────│ COLLISION_PENDING          │                      │
   │ （告诉用户）      │                           │                      │
-  │                  │                           │   pagerail approve K7Q2M9XD
-  │                  │                           │◄─────────────────────│ 显示 call#1 的实时状态与结果，y/N
+  │                  │                           │◄─────────────────────│ 用户点击"批准"
   │                  │                           │ approved，豁免 call#1 │
   │ call(title=A, _approval_id=K7Q2M9XD)          │                      │
   │─────────────────►│ 入队事务：仅 call#1 碰撞，   │ call#2 queued        │
@@ -211,11 +212,17 @@ interface Gateway {
 | `status` | `pending → approved → used`；`pending → denied`；过期 `expired` |
 | `expires_at` | pending：创建后 15 分钟；approved：**批准时**重新计时 15 分钟 |
 
-- **`pagerail approve`** 展示参数（不可打印字符转义显示）、原因，以及冲突对象的**实时**状态与结果（不是创建审批时的快照）。用户确认后，把此刻看到的冲突对象写入 `waived_call_ids`。
+- **审批窗口**（`pagerail mcp` 中）：Gateway 创建或复用一条待审批项时，在用户电脑上弹出一个有头浏览器窗口（同一条审批只开一个，已开着就置前）。
+  窗口展示 rail、原因、参数（`x-sensitive` 字段脱敏，取值以纯文本显示）以及冲突对象的**实时**状态与结果（不是创建审批时的快照），有"批准"和"拒绝"两个按钮。
+  页面是本地内容（不访问网络）；内容显示完整后按钮才可用，只有用户真实的点击（`isTrusted`）才算数，页面脚本触发的点击无效；浏览器由 PageRail 启动，不开放远程调试端口。
+  点击"批准"时重新读取冲突对象：与显示时不同则刷新显示、要求再确认一次；相同则把显示过的冲突对象写入 `waived_call_ids`。关闭窗口不做决定，审批保持 pending 直到过期。
+  Agent 在用户做决定前带 `_approval_id` 重试时，返回同一条待审批项（`PENDING_APPROVAL`），窗口被关掉了就重新弹出。
+- **`pagerail approve` / `deny`**：终端方式（备用），展示同样的内容，输入 `y` 确认；只能在交互式终端运行，否则 Agent 可以直接调用它替用户批准。不经过 MCP 的 `pagerail run` 没有审批窗口，提示使用这种方式。
 - **使用审批**：Agent 带 `_approval_id` 重试，须满足存在、`approved`、`rail` 与 `params_hash` 相同、未过期。入队前只读检查；入队事务内再次检查并核销为 `used`（单次有效）。
 - **退回审批**：使用该审批的调用最终为 `abandoned` 或 `failed_none`（确定没做成、也没有副作用）时，在同一事务内把审批从 `used` 退回 `approved`（未过期的前提下）。
-- **拒绝冷却**：`pagerail deny` 之后 10 分钟内，同一 `rail + params_hash` 的调用直接返回 `APPROVAL_DENIED`，不再生成新的待审批项。
-- **为什么 Agent 不能自己批准**：MCP 服务不暴露任何审批相关的 tool；审批只能通过 CLI 写入，且要求交互式 TTY 并输入 `y` 确认。前提：Agent 不能以用户身份在宿主机上执行命令。
+- **拒绝冷却**：拒绝（窗口中的"拒绝"或 `pagerail deny`）之后 10 分钟内，同一 `rail + params_hash` 的调用直接返回 `APPROVAL_DENIED`，不再生成新的待审批项。
+- **为什么 Agent 不能自己批准**：MCP 服务不暴露任何审批相关的 tool；审批只能由用户在审批窗口中点击，或在交互式终端中输入 `y` 写入。
+  前提：Agent 不直接改写 `~/.pagerail/state.db`、不伪造终端。能在宿主机上执行命令的 Agent 在技术上做得到，这一点由 Agent 宿主的权限设置约束，PageRail 自身无法阻止。
 
 **(5) 排队与执行锁**
 
@@ -370,12 +377,12 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail run <rail> --param k=v …` | 经过 Gateway 执行一次（origin=cli），用于开发调试；参数按 schema 转换类型 |
 | `pagerail login <profile>` | 有头浏览器手动登录并保存登录态 |
 | `pagerail pending` | 列出待审批项 |
-| `pagerail approve <id>` / `deny <id>` | 展示详情（含冲突对象实时状态）并要求交互确认（非 TTY 直接拒绝） |
-| `pagerail mcp` | 启动 MCP stdio 服务 |
+| `pagerail approve <id>` / `deny <id>` | 审批的终端方式（备用）：展示详情（含冲突对象实时状态）并要求交互确认（非 TTY 直接拒绝）。通常在 MCP 服务弹出的审批窗口中处理 |
+| `pagerail mcp` | 启动 MCP stdio 服务；需要审批的调用在用户电脑上弹出审批窗口 |
 | `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
 | `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
 | `pagerail draft try <name>` | 用新的试跑数据真实执行一次草稿：作者在终端或作者的 Agent 发起，在有头浏览器的确认页上由作者点击确认后执行（可选） |
-| `pagerail draft accept <name>` | 审阅并启用 rail（需要交互式 TTY） |
+| `pagerail draft accept <name>` | 启用 rail：作者的 Agent 在对话中征得作者同意后运行，或作者在终端中审阅后确认 |
 
 ### 4.6 Recorder
 
@@ -403,7 +410,7 @@ Playwright 版本在 package.json 中锁定；接口不存在时录制直接报�
 
 **代码窗口**：有界面录制时，PageRail 在同一个 context 上再以默认模式调用一次 `_enableRecorder`，打开 Playwright Inspector，实时显示录下的步骤（JavaScript）。
 Playwright 每个 context 只创建一个录制器，第二次调用复用它：动作仍由 api 模式的录制工具捕获并送到 PageRail，Inspector 只是同一批动作的另一种显示。
-Inspector 中的代码仅供查看，rail 草稿以 PageRail 自己的记录为准（例如聚焦用的点击会并入后面的填写）；关闭 Inspector 不影响录制，`--no-inspector` 可以不打开它。
+Inspector 中的代码仅供查看，rail 草稿以 PageRail 自己的记录为准（例如聚焦用的点击会并入后面的填写）；关闭 Inspector 不影响录制。`--no-inspector` 可以不打开它，但只在用户明确要求时使用：代为启动录制的 Agent 不得擅自添加。
 Inspector 的 Record 按钮可以暂停 / 继续录制；它的"清空"只清空 Inspector 里的代码，不会删掉 PageRail 已记下的步骤。
 
 **讲解**：录制前后在终端写说明（或 `--brief` 指定文件）：业务含义、哪些值由调用方提供、怎样算成功、要返回什么。录制中页面上不加任何 PageRail 的界面，
@@ -508,13 +515,16 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 3. 一律在有头浏览器中执行。执行用的窗口先显示确认页（不访问网络，取值以纯文本显示，敏感参数打码）：rail 名、站点、风险等级说明、发起方、数据来源、每个参数和步骤数。
    页面内容就绪后按钮才可用；只有作者真实的点击（`isTrusted`）"开始试跑"才会执行，页面脚本触发的点击无效。取消、关闭窗口或 5 分钟内未确认都不执行。
    这个浏览器由 PageRail 启动，不开放远程调试端口，Agent 无法代替作者点击。调用期限从确认时起算。
-4. 执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。执行结束后窗口保留到作者关闭（最多 5 分钟），作者可以看到最终页面。
+4. 执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。执行结束（成功或失败）后最终页面停留 5 秒，窗口自动关闭，命令随即返回结果；作者提前关闭窗口则立即返回。结果不依赖窗口：返回数据、错误与执行记录都报告给发起方。
 5. 显示返回数据，或错误码、所在步骤、副作用是否可能已发生以及执行记录（trace）的位置；由 Agent 运行时，结果以一行 JSON 输出到 stdout（`status` 为 `ok` / `failed` /
    `not_confirmed` / `duplicates_recording` / `no_trial_data` / `invalid_params` / `check_failed`），提示信息输出到 stderr。
    结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希和发起方。
 
-**`pagerail draft accept <name>`**：只能在交互式终端运行（与 `approve` 相同的理由）。重新执行全部检查，展示 rail 原文、每一步对应的录制操作与作者的说明、
-warning、Agent 的 NOTES.md（全部经过控制字符转义），以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），作者输入 `y` 后才写入 `rails/<name>.rail.yaml`。试跑不是启用的前提。
+**`pagerail draft accept <name>`**：重新执行全部检查，通过后写入 `rails/<name>.rail.yaml`。启用的确认交给作者的 Agent：AGENT.md 要求它先在对话里说明 rail 做什么、风险等级、
+参数、会改动数据的步骤、试跑结果和 NOTES.md 中的取舍，作者明确同意后再运行；此时结果以一行 JSON 输出（`accepted` / `check_failed` / `exists`，含试跑情况）。
+在交互式终端中运行时，展示 rail 原文、每一步对应的录制操作、warning、Agent 的 NOTES.md（全部经过控制字符转义）以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），
+作者输入 `y` 后才写入。试跑不是启用的前提。MCP 服务在启动时加载 `rails/`，新启用的 rail 在重启（或重新连接）MCP 服务后可用。
+启用后的每次调用仍经过 Gateway：破坏性操作和重复操作在作者电脑上弹出审批窗口。
 `--baseline` 审阅并启用规则基线草稿，用于不借助 Agent 的场景。
 
 **信任边界**：
@@ -641,7 +651,7 @@ PageRail/
 | 状态存储 | SQLite | 审批、队列、碰撞判断都需要跨进程；事务保证原子性 | 引入原生依赖 |
 | 崩溃恢复 | 租约 + CAS | 多进程下区分"已死"与"还活着"；租约丢失的进程无法再提交 | 需要定时续期 |
 | MCP 传输 | 仅 stdio | 不开端口就没有网络攻击面 | 不能远程使用 |
-| 审批通道 | 仅 CLI（需 TTY） | 与 Agent 的通道物理分离，实现最小 | 前提是 Agent 无法在宿主机执行命令 |
+| 审批通道 | 有头浏览器中的审批窗口（终端 `approve` 备用） | 不懂命令行的用户也能处理；只认真实点击，与 Agent 的 MCP 通道分离 | MCP 服务要能在用户桌面上开窗口；Agent 若能改写本地状态库则可绕过，靠 Agent 宿主的权限约束 |
 | 定位方式 | 语义定位为主，CSS 需显式且有 warning | 对样式改版更稳；参数以字面量传入，无转义问题 | 依赖页面可访问性标注质量 |
 | 演示站交互 | 走 UI 而非 REST API | WordPress 是"没有 API 的内部系统"的替身 | 比调 API 脆弱，正好用来展示 fail-stop |
 

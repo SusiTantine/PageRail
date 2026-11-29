@@ -103,7 +103,10 @@ browserOptions(program.command('mcp'))
   .action(async (opts: BrowserOpts) => {
     // stdout carries JSON-RPC: every diagnostic goes to stderr
     const log = (m: string) => process.stderr.write(`[pagerail] ${m}\n`);
-    const rt = createRuntime({ railsDir: opts.rails, trace: opts.trace, ...(opts.headed ? { headed: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}) });
+    const rt = createRuntime({
+      railsDir: opts.rails, trace: opts.trace, approvalWindows: true, log,
+      ...(opts.headed ? { headed: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}),
+    });
     if (rt.failures.length) {
       for (const f of rt.failures) log(f.message);
       log('refusing to start with invalid rails (no partial tool sets)');

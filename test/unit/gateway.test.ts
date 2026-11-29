@@ -127,6 +127,33 @@ describe('collisions and approvals', () => {
     expect(code(replay)).toBe('APPROVAL_INVALID'); // single use
   });
 
+  it('asks for the approval window each time a call waits for the user, and a retry before the decision keeps waiting', async () => {
+    const shown: string[] = [];
+    const { call, approve } = setup({ onApprovalPending: (id) => shown.push(id) });
+    const pending = await call('demo_delete', { title: 'x' });
+    expect(code(pending)).toBe('APPROVAL_REQUIRED');
+    const id = pending.approval?.id as string;
+    expect(shown).toEqual([id]);
+    expect(pending.error?.message).toContain('弹出确认窗口');
+    expect(pending.error?.message).not.toContain('pagerail approve');
+
+    // the agent retries before the user clicked: still pending, window shown again, nothing executed
+    const early = await call('demo_delete', { title: 'x', _approval_id: id });
+    expect(early).toMatchObject({ status: 'PENDING_APPROVAL', side_effect: 'none', approval: { id } });
+    expect(early.error?.message).toContain('还没有批准');
+    expect(shown).toEqual([id, id]);
+    // a pending approval id with other parameters is still invalid
+    expect(code(await call('demo_delete', { title: 'y', _approval_id: id }))).toBe('APPROVAL_INVALID');
+
+    approve(id);
+    expect((await call('demo_delete', { title: 'x', _approval_id: id })).status).toBe('SUCCEEDED');
+  });
+
+  it('without an approval window, the user is told to approve in a terminal', async () => {
+    const { call } = setup();
+    expect((await call('demo_delete', { title: 'x' })).error?.message).toMatch(/pagerail approve [0-9A-Z]{8}/);
+  });
+
   it('an approval is bound to its parameters', async () => {
     const { call, approve } = setup();
     await call('demo_create', { title: 'p1' });

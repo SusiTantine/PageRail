@@ -44,6 +44,12 @@ export interface GatewayOptions {
   /** Extra time allowed past the execution deadline before the Gateway gives up waiting. */
   execGraceMs: number;
   now: () => number;
+  /**
+   * Called whenever a call is waiting for the user's approval (new, reused, or retried before the
+   * decision). The MCP server shows the approval window here (approval-window.ts); without it the
+   * user approves with `pagerail approve` in a terminal.
+   */
+  onApprovalPending?: (approvalId: string) => void;
 }
 
 export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
@@ -164,6 +170,13 @@ export class Gateway {
 
     // ---- approval pre-check (read-only) ----
     if (approvalId && !this.store.approvalValid(approvalId, rail.doc.name, paramsHash, t0)) {
+      // retried before the user decided: still waiting (and show the window again if it was closed)
+      const a = this.store.getApproval(approvalId);
+      if (a && a.status === 'pending' && a.rail === rail.doc.name && a.params_hash === paramsHash && a.expires_at > t0) {
+        this.notifyPending(a.id);
+        const reasons = JSON.parse(a.reasons) as ApprovalReason[];
+        return this.finishAudit(req, rail, params, paramsHash, this.pendingResult(base('PENDING_APPROVAL', 'none'), a, reasons, null, true), t0, a.id);
+      }
       return this.finishAudit(req, rail, params, paramsHash,
         fail('REJECTED', 'APPROVAL_INVALID', '审批不存在、未批准、已使用、已过期，或与本次参数不一致', 'none'), t0, approvalId);
     }
@@ -174,7 +187,7 @@ export class Gateway {
       auth = this.profiles(rail.doc.auth_profile);
       if (!auth || !existsSync(auth.statePath)) {
         return this.finishAudit(req, rail, params, paramsHash,
-          fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请让用户执行 pagerail login ${rail.doc.auth_profile}`), t0, approvalId);
+          fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请运行 pagerail login ${rail.doc.auth_profile}（会打开浏览器窗口，请用户在窗口中登录后关闭窗口），然后重试`), t0, approvalId);
       }
     }
 
@@ -211,6 +224,7 @@ export class Gateway {
         conflictCallId: enq.conflict?.call_id ?? null,
         now: this.opts.now(),
       });
+      this.notifyPending(approval.id);
       return this.finishAudit(req, rail, params, paramsHash, this.pendingResult(base('PENDING_APPROVAL', 'none'), approval, enq.reasons, enq.conflict), t0, approval.id);
     }
 
@@ -295,11 +309,19 @@ export class Gateway {
     return null;
   }
 
-  private pendingResult(r: CallResult, a: ApprovalRow, reasons: ApprovalReason[], conflict: CallRow | null): CallResult {
+  private notifyPending(id: string): void {
+    this.safe(() => this.opts.onApprovalPending?.(id));
+  }
+
+  private pendingResult(r: CallResult, a: ApprovalRow, reasons: ApprovalReason[], conflict: CallRow | null, stillWaiting = false): CallResult {
     const collision = reasons.includes('collision');
+    const why = `${collision ? '相同操作正在进行、刚刚成功过或上次结果不明' : '破坏性操作'}，需要用户确认。`;
+    const how = this.opts.onApprovalPending
+      ? `已在用户电脑上弹出确认窗口（审批 ${a.id}）：请告诉用户在窗口中批准或拒绝，用户批准后带 _approval_id=${a.id} 重试。`
+      : `请让用户在终端执行：pagerail approve ${a.id}，批准后带 _approval_id 重试。`;
     r.error = {
       code: collision ? 'COLLISION_PENDING' : 'APPROVAL_REQUIRED',
-      message: `${collision ? '相同操作正在进行、刚刚成功过或上次结果不明' : '破坏性操作'}，需要用户确认。请让用户在终端执行：pagerail approve ${a.id}，批准后带 _approval_id 重试。`,
+      message: stillWaiting ? `用户还没有批准这次操作。${how}` : `${why}${how}`,
     };
     r.approval = { id: a.id, reasons, expires_at: iso(a.expires_at) };
     if (conflict) {

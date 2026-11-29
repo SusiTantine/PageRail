@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
+import { DECISION_SCRIPT, waitForDecision } from '../browser-confirm.js';
 import { type ExecResult, Executor } from '../executor/executor.js';
 import { paths } from '../paths.js';
 import type { AuthProfile } from '../profiles.js';
@@ -103,7 +104,7 @@ export interface TrialRunOptions {
   startedBy: TrialStarter;
   /** How long the confirmation page waits for the person. Default 5 minutes. */
   confirmTimeoutMs?: number;
-  /** How long the window stays open after the run unless the person closes it. Default 5 minutes. */
+  /** How long the final page stays visible after the run before the window closes by itself. Default 5 s. */
   keepOpenMs?: number;
   log?: (line: string) => void;
   /** Tests only: the CLI always runs trials in a visible browser. */
@@ -119,6 +120,7 @@ export type TrialOutcome =
   | { status: 'ran'; result: ExecResult };
 
 const MINUTES_5 = 5 * 60 * 1000;
+const FINAL_PAGE_MS = 5_000;
 const RISK_TEXT: Record<string, string> = {
   read: '只读操作：只读取页面，不改动网站数据',
   write: '写入操作：会在网站上真实写入数据',
@@ -148,20 +150,14 @@ button{font:inherit;padding:8px 22px;margin-right:12px;cursor:pointer;border-rad
 <div>发起方：<span id="by"></span></div>
 <div class="muted" id="source"></div>
 <table id="params"></table>
-<p class="muted">点击“开始试跑”后，PageRail 会在这个窗口里按 rail 的步骤真实执行一次（共 <span id="steps"></span> 步），你可以看着它操作。试跑结束后窗口会保留，看完后关闭即可。</p>
-<button id="go" type="button" disabled>开始试跑</button><button id="cancel" type="button" disabled>取消</button>
+<p class="muted">点击“开始试跑”后，PageRail 会在这个窗口里按 rail 的步骤真实执行一次（共 <span id="steps"></span> 步），你可以看着它操作。试跑结束后，最终页面会停留几秒，然后窗口自动关闭；结果会报告给发起试跑的终端或 Agent。</p>
+<button id="go" type="button" data-decision="go" disabled>开始试跑</button><button id="cancel" type="button" data-decision="cancel" disabled>取消</button>
 <div id="state"></div>
+<script>${DECISION_SCRIPT}</script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const done = (v) => {
-    window.__pagerailTrial = v;
-    $('go').disabled = true;
-    $('cancel').disabled = true;
-    $('state').textContent = v === 'go' ? '已确认，正在试跑……' : '已取消，可以关闭这个窗口。';
-  };
-  $('go').addEventListener('click', (e) => { if (e.isTrusted && !window.__pagerailTrial) done('go'); });
-  $('cancel').addEventListener('click', (e) => { if (e.isTrusted && !window.__pagerailTrial) done('cancel'); });
+  window.__pagerailState = (text) => { $('state').textContent = text; };
   window.__pagerailShow = (d) => {
     $('name').textContent = d.name;
     $('site').textContent = d.site;
@@ -178,8 +174,7 @@ button{font:inherit;padding:8px 22px;margin-right:12px;cursor:pointer;border-rad
       r.insertCell().textContent = v;
     }
     // only now that everything is shown can the person decide
-    $('go').disabled = false;
-    $('cancel').disabled = false;
+    window.__pagerailSetButtons(true);
   };
 })();
 </script></body></html>`;
@@ -189,7 +184,8 @@ const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 /**
  * Run the draft once, exactly as a real call would execute (same executor, session and domain lock), in a
  * visible browser: the window first shows what is about to run, and nothing happens until the person
- * clicks "开始试跑" there. The window stays open after the run so the person can see the result.
+ * clicks "开始试跑" there. After the run the final page stays visible for a few seconds, then the window closes
+ * and the call returns: the result never waits for the person to close anything.
  */
 export async function runTrial(rail: CompiledRail, params: Record<string, unknown>, opts: TrialRunOptions): Promise<TrialOutcome> {
   const log = opts.log ?? (() => {});
@@ -221,27 +217,26 @@ export async function runTrial(rail: CompiledRail, params: Record<string, unknow
             params: Object.entries(params).map(([k, v]) => [k, sensitive.has(k) ? '●●●●（敏感参数，不显示）' : shown(v)]),
           });
           log('请在打开的浏览器窗口中查看试跑内容，点击“开始试跑”或“取消”。');
-          const decision = await Promise.race([
-            page
-              .waitForFunction(() => (globalThis as unknown as { __pagerailTrial?: string }).__pagerailTrial, undefined, {
-                timeout: opts.confirmTimeoutMs ?? MINUTES_5,
-                polling: 200,
-              })
-              .then((h) => h.jsonValue() as Promise<string>),
-            new Promise<string>((res) => page.once('close', () => res('closed'))),
-          ]).catch(() => (page.isClosed() ? 'closed' : 'timeout'));
-          if (decision !== 'go') {
-            notConfirmed = decision === 'cancel' ? 'cancelled' : decision === 'closed' ? 'closed' : 'timeout';
+          const decision = await waitForDecision(page, opts.confirmTimeoutMs ?? MINUTES_5);
+          const go = decision.kind === 'chosen' && decision.value === 'go';
+          const state = (text: string) =>
+            page.evaluate((t) => (globalThis as unknown as { __pagerailState(s: string): void }).__pagerailState(t), text).catch(() => {});
+          if (!go) {
+            notConfirmed = decision.kind === 'chosen' ? 'cancelled' : decision.kind;
+            await state('已取消，可以关闭这个窗口。');
             throw new Error('trial not confirmed');
           }
+          await state('已确认，正在试跑……');
           confirmedAt = Date.now();
           log('已确认，开始试跑。');
         },
         afterSteps: async (page) => {
           if (notConfirmed || page.isClosed()) return;
-          log('试跑结束。浏览器窗口保留，看完结果后关闭窗口即可（最多保留 5 分钟）。');
+          // the run is over: show the final page for a moment, then end by itself (closing it ends at once)
+          const ms = opts.keepOpenMs ?? FINAL_PAGE_MS;
+          if (ms > 0) log(`试跑结束，最终页面停留 ${Math.round(ms / 1000)} 秒后窗口自动关闭。`);
           await new Promise<void>((res) => {
-            const t = setTimeout(res, opts.keepOpenMs ?? MINUTES_5);
+            const t = setTimeout(res, ms);
             t.unref();
             page.once('close', () => {
               clearTimeout(t);

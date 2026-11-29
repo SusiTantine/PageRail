@@ -280,3 +280,22 @@ describe('R18 dialog declarations', () => {
     expect(errors(diagnostics((r) => (r.steps[2].dialog = { type: 'confirm' })))).toContain('SCHEMA');
   });
 });
+
+describe('R19 uploads', () => {
+  const upload = (files: string[], extra: object = {}) => ({ upload: { label: 'File' }, files, ...extra });
+  it('accepts an upload of a parameter-named file as a commit step', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(2, 0, upload(['{{title}}'], { commit: true }))))).toEqual([]);
+  });
+  it('rejects uploads in read rails, before the first commit, or with paths', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(2, 0, upload(['{{title}}']))))).toContain('R19');
+    expect(errors(diagnostics((r) => r.steps.splice(2, 0, upload(['../{{title}}'], { commit: true }))))).toContain('R19');
+    expect(errors(diagnostics((r) => r.steps.splice(2, 0, upload(['C:\\x.txt'], { commit: true }))))).toContain('R19');
+    const read = diagnostics((r) => {
+      r.risk = 'read';
+      delete r.idempotency;
+      r.steps = [r.steps[0], upload(['a.txt'])];
+    });
+    expect(errors(read)).toContain('R19');
+    expect(errors(diagnostics((r) => r.steps.splice(2, 0, { upload: { label: 'File' }, files: [] })))).toContain('SCHEMA');
+  });
+});

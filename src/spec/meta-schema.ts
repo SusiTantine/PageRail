@@ -22,9 +22,14 @@ const locator = {
     placeholder: nonEmpty,
     testid: nonEmpty,
     text: nonEmpty,
+    alt: nonEmpty,
+    title: nonEmpty,
     css: nonEmpty,
     exact: { type: 'boolean' },
+    has_text: nonEmpty,
+    visible: { const: true },
     within: locatorRef,
+    frame: locatorRef,
   },
   ...exactlyOne(...LOCATOR_PRIMARY_KEYS),
   dependencies: { name: ['role'] },
@@ -104,8 +109,8 @@ const expect = {
 };
 
 /** Per-action extra fields: present iff the action is the given one. */
-const ACTION_EXTRA: Record<string, string> = { fill: 'value', select: 'option', press: 'key', custom: 'args' };
-const REQUIRED_EXTRA = new Set(['value', 'option', 'key']);
+const ACTION_EXTRA: Record<string, string> = { fill: 'value', select: 'option', press: 'key', upload: 'files', custom: 'args' };
+const REQUIRED_EXTRA = new Set(['value', 'option', 'key', 'files']);
 
 const step = {
   type: 'object',
@@ -123,6 +128,8 @@ const step = {
     hover: locatorRef,
     clear: locatorRef,
     press: locatorRef,
+    upload: locatorRef,
+    files: { type: 'array', minItems: 1, maxItems: 10, items: nonEmpty },
     wait_for: {
       type: 'object',
       additionalProperties: false,

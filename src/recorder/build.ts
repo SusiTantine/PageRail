@@ -173,6 +173,25 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
       case 'press':
         step = { press: loc, key: a.key ?? 'Enter' };
         break;
+      case 'hover':
+        step = { hover: loc };
+        break;
+      case 'upload': {
+        // the file is chosen by name from the upload directory (rail-spec.md 3.3)
+        const files = (a.files ?? []).map((f) => {
+          const name = unique(toSnake(a.hint ?? '') ?? 'file', usedParams);
+          properties[name] = { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\\\/:]+$', description: `上传目录中的文件名（录制时为 ${f}）` };
+          required.push(name);
+          return `{{${name}}}`;
+        });
+        step = { upload: loc, files: files.length ? files : ['{{file}}'] };
+        sn.push(`上传：执行时只能从上传目录（PAGERAIL_UPLOAD_DIR，默认 ~/.pagerail/uploads）里选文件；录制时选的是 ${(a.files ?? []).join(', ') || '（未知）'}，试跑前请把要上传的文件放进去`);
+        if (!files.length) {
+          properties.file = { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\\\/:]+$' };
+          required.push('file');
+        }
+        break;
+      }
       case 'select':
         step = { select: loc, option: a.option as string };
         break;
@@ -229,7 +248,8 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
 
   // ---- commit steps
   const writeLike = opts.risk !== 'read';
-  const mutating = actions.map((a) => a.responses.some((r) => isMutation(r, a)));
+  // uploading sends a local file to the site: always a side effect (R19)
+  const mutating = actions.map((a) => a.kind === 'upload' || a.responses.some((r) => isMutation(r, a)));
   let lastCommit = -1;
   if (writeLike) {
     mutating.forEach((m, i) => {
@@ -246,6 +266,10 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
   } else {
     mutating.forEach((m, i) => {
       if (!m) return;
+      if (actions[i]?.kind === 'upload') {
+        stepNotes[i]?.push('这一步上传了文件，read rail 不允许上传（R19）；请把 risk 改为 write');
+        return;
+      }
       const r = actions[i]?.responses.find((x) => isMutation(x, actions[i] as RecordedAction));
       stepNotes[i]?.push(`这一步发出了 ${r?.method} ${r ? new URL(r.url).pathname : ''}，但 risk 为 read；如果它会改动数据，请把 risk 改为 write`);
     });

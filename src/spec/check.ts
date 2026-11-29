@@ -56,6 +56,9 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
     str(`${path}/label`, 'literal', loc.label);
     str(`${path}/text`, 'literal', loc.text);
     str(`${path}/placeholder`, 'literal', loc.placeholder);
+    str(`${path}/alt`, 'literal', loc.alt);
+    str(`${path}/title`, 'literal', loc.title);
+    str(`${path}/has_text`, 'literal', loc.has_text);
     str(`${path}/role`, 'none', loc.role);
     str(`${path}/testid`, 'none', loc.testid);
     if (loc.css !== undefined) {
@@ -63,6 +66,7 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       str(`${path}/css`, 'css', loc.css);
     }
     if (loc.within) locator(loc.within, `${path}/within`);
+    if (loc.frame) locator(loc.frame, `${path}/frame`);
   };
   const expectation = (e: Expect, path: string) => {
     if (e.response) {
@@ -174,6 +178,10 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       case 'custom':
         anyStrings(s.args, `${path}/args`);
         break;
+      case 'upload':
+        locator(s.upload as Locator, `${path}/upload`);
+        (s.files as string[]).forEach((f, j) => str(`${path}/files/${j}`, 'literal', f));
+        break;
       case 'go_back':
       case 'reload':
         break;
@@ -252,6 +260,18 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       else if (!step.commit && i < firstCommit) {
         err('R15', path, `会改动数据的自定义动作 "${step.custom}" 所在步骤须标 commit: true，或位于第一个 commit 步骤之后`);
       }
+    }
+  });
+
+  // ---------- R19: uploads send a local file to the site ----------
+  doc.steps.forEach((step, i) => {
+    if (!('upload' in step)) return;
+    const path = `/steps/${i}/upload`;
+    if (doc.risk === 'read') err('R19', path, 'upload 会把本地文件发送到网站，不能用于 read rail');
+    else if (!step.commit && i < firstCommit) err('R19', path, 'upload 步骤须标 commit: true，或位于第一个 commit 步骤之后');
+    for (const [j, f] of (step.files as string[]).entries()) {
+      const literal = f.replace(/\{\{[a-z][a-z0-9_]*\}\}/g, 'x');
+      if (/[\\/]|^\.\.?$|\0/.test(literal)) err('R19', `/steps/${i}/files/${j}`, '文件名只能是上传目录里的文件名，不能包含路径');
     }
   });
 

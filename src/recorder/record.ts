@@ -10,14 +10,14 @@
  * `npx playwright codegen`. The Playwright version is pinned (package.json); test/component/recorder.test.ts
  * fails loudly if the recorder's output format changes.
  */
-import { type Browser, type BrowserContext, type Page, type Request, chromium } from 'playwright';
+import { type Browser, type BrowserContext, type FrameLocator, type Page, type Request, chromium } from 'playwright';
 import { installDomainLock } from '../executor/domain-lock.js';
 import { describeLocator, toLocator } from '../executor/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
-import { fromPlaywrightLocator, tighten } from './pw-locator.js';
+import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
 
-export type ActionKind = 'goto' | 'click' | 'dblclick' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'extract';
+export type ActionKind = 'goto' | 'click' | 'dblclick' | 'hover' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'upload' | 'extract';
 export type PressKey = 'Enter' | 'Tab' | 'Escape';
 
 export interface ObservedResponse {
@@ -80,6 +80,8 @@ export interface RecordedAction {
   hint?: string;
   option?: string;
   key?: PressKey;
+  /** upload: names of the chosen files (the browser never reveals their paths). */
+  files?: string[];
   /** Assigned when the recording stops: what happened between this step and the next one. */
   responses: ObservedResponse[];
   urls: string[];
@@ -221,9 +223,36 @@ interface PwAction {
   modifiers?: number;
   clickCount?: number;
   url?: string;
+  button?: string;
+  files?: string[];
   framePath?: unknown[];
   pageGuid?: string;
 }
+
+/**
+ * How every action Playwright's recorder can report is handled. Kept complete on purpose:
+ * test/unit/playwright-coverage.test.ts compares it with the installed Playwright.
+ */
+export const PW_ACTION_HANDLING: Record<string, { handling: 'step' | 'ignored' | 'skipped'; why?: string }> = {
+  navigate: { handling: 'step' },
+  click: { handling: 'step' },
+  hover: { handling: 'step' },
+  fill: { handling: 'step' },
+  press: { handling: 'step' },
+  select: { handling: 'step' },
+  check: { handling: 'step' },
+  uncheck: { handling: 'step' },
+  setInputFiles: { handling: 'step' },
+  openPage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
+  closePage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
+  assertText: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+  assertValue: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+  assertChecked: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+  assertVisible: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+  assertSnapshot: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+};
+
+const baseName = (f: string) => f.replace(/^.*[\\/]/, '');
 
 const ALT = 1;
 const AUTO_GOTO_QUIET_MS = 1500;
@@ -341,13 +370,20 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const confirmed = new Map<string, Locator>();
   let docNo = 0;
 
+  /** The page, or the iframe (chain) the action happened in, for Playwright's own selectors. */
+  const scope = (p: Page, entry: PwAction): Page | FrameLocator => {
+    let sc: Page | FrameLocator = p;
+    for (const sel of Array.isArray(entry.framePath) ? entry.framePath : []) sc = sc.frameLocator(String(sel));
+    return sc;
+  };
+
   /** Convert Playwright's locator, tighten it to exact matching when that still finds the same element. */
-  const resolvePw = async (p: Page, entry: PwAction): Promise<LocatorPick | string> => {
-    const conv = fromPlaywrightLocator(entry.locator);
+  const resolvePw = async (p: Page, entry: PwAction, frame: Locator | undefined): Promise<LocatorPick | string> => {
+    const conv = fromPlaywrightLocator(entry.locator, frame);
     if ('problem' in conv) return conv.problem;
     const options = conv.loose ? [tighten(conv.locator), conv.locator] : [conv.locator];
     try {
-      const target = entry.selector ? await p.locator(entry.selector).elementHandle({ timeout: 500 }) : null;
+      const target = entry.selector ? await scope(p, entry).locator(entry.selector).elementHandle({ timeout: 500 }) : null;
       if (target) {
         for (const loc of options) {
           const l = toLocator(p, loc, {});
@@ -367,10 +403,10 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     return { locator: conv.locator, verified: false, unique: true }; // Playwright's own form: unique by construction
   };
 
-  const elementInfo = async (p: Page, selector: string | undefined) => {
-    if (!selector) return undefined;
+  const elementInfo = async (p: Page, entry: PwAction) => {
+    if (!entry.selector) return undefined;
     try {
-      return await p.locator(selector).evaluate(
+      return await scope(p, entry).locator(entry.selector).evaluate(
         (el) => ({ tag: (el as { tagName: string }).tagName, type: String((el as { type?: string }).type ?? '') }),
         undefined,
         { timeout: 500 },
@@ -384,9 +420,15 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (p !== page) return;
     const entry = parsePwAction(code);
     if (!entry) return;
-    if (entry.name === 'openPage' || entry.name === 'closePage') return;
-    if (Array.isArray(entry.framePath) && entry.framePath.length) {
-      if (!updated) rec.skipped.push(`iframe 中的 ${entry.name} 操作（rail 不支持 iframe）`);
+    const handling = PW_ACTION_HANDLING[entry.name];
+    if (handling?.handling === 'ignored') return;
+    if (!updated && handling?.handling === 'skipped') {
+      rec.skipped.push(`${entry.name}：${handling.why}`);
+      return;
+    }
+    const frame = frameFromPath(entry.framePath);
+    if (typeof frame === 'string') {
+      if (!updated) rec.skipped.push(`${entry.name} 操作所在的 ${frame}：rail 不支持这种 iframe 定位，请手写`);
       return;
     }
 
@@ -394,7 +436,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       // Playwright merges typing into the previous fill, and a second click into a double click
       const a = lastPw.action;
       lastPw.entry = entry;
-      if (entry.name === 'fill' && !a.sensitive) a.value = entry.text ?? '';
+      if (entry.name === 'fill' && a.kind === 'fill' && !a.sensitive) a.value = entry.text ?? '';
       if (entry.name === 'click' && (entry.clickCount ?? 1) >= 2) a.kind = 'dblclick';
       return;
     }
@@ -421,12 +463,18 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
           rec.skipped.push('带修饰键（Ctrl / Shift / Meta）的点击（rail 不支持）');
           return;
         }
+        if (entry.button && entry.button !== 'left') {
+          rec.skipped.push(`${entry.button === 'right' ? '右键' : '中键'}点击（rail 只支持左键单击 / 双击）`);
+          return;
+        }
         break;
       }
       case 'fill':
       case 'select':
       case 'check':
       case 'uncheck':
+      case 'hover':
+      case 'setInputFiles':
         break;
       case 'press': {
         if (!PRESS_KEYS.has(entry.key ?? '') || entry.modifiers) {
@@ -440,17 +488,28 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         return;
     }
 
-    const kind: ActionKind = entry.name === 'click' && (entry.clickCount ?? 1) >= 2 ? 'dblclick' : (entry.name as ActionKind);
+    // Choosing a file may also be reported as a "fill" with the browser's fake path (C:\fakepath\name)
+    const fakePath = entry.name === 'fill' && /^[A-Za-z]:\\fakepath\\/.test(entry.text ?? '');
+    const kind: ActionKind =
+      entry.name === 'setInputFiles' || fakePath ? 'upload'
+        : entry.name === 'click' && (entry.clickCount ?? 1) >= 2 ? 'dblclick'
+          : (entry.name as ActionKind);
     const a = newAction(kind);
     lastPw = { action: a, entry };
+    if (kind === 'upload') a.files = fakePath ? [baseName(entry.text ?? '')] : (entry.files ?? []).map((f) => baseName(String(f)));
     if (kind === 'fill') Object.assign(a, { value: entry.text ?? '' });
     if (kind === 'press') a.key = entry.key as PressKey;
     const passwordRecently = Date.now() - lastPassword < 2000;
     // start checking right away (the page may navigate any moment); only the log waits for its turn
-    const resolved = resolvePw(p, entry);
+    const resolved = resolvePw(p, entry, frame);
     const work = (async () => {
-      const info = await elementInfo(p, entry.selector);
-      if (kind === 'fill') {
+      const info = await elementInfo(p, entry);
+      if (kind === 'fill' && info?.tag === 'INPUT' && info.type === 'file') {
+        // a file chooser reported as text: an upload of the named file
+        Object.assign(a, { kind: 'upload', files: [baseName(a.value ?? '')] });
+        delete a.value;
+      }
+      if (a.kind === 'fill') {
         const sensitive = info ? info.tag === 'INPUT' && info.type === 'password' : passwordRecently;
         if (sensitive) Object.assign(a, { sensitive: true, value: '' }); // never keep a password
         a.multiline = info?.tag === 'TEXTAREA';
@@ -460,7 +519,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         // Playwright records option values; rails select by the visible label
         let label: string | undefined;
         try {
-          label = await p.locator(entry.selector as string).evaluate(
+          label = await scope(p, entry).locator(entry.selector as string).evaluate(
             (el, v) => (el as unknown as { options: Array<{ value: string; label: string }> }).options
               ? [...(el as unknown as { options: Array<{ value: string; label: string }> }).options].find((o) => o.value === v)?.label
               : undefined,
@@ -481,9 +540,11 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         a.pick = r;
         a.candidates = [{ locator: r.locator, unique: true, verified: r.verified }];
       }
-      if (kind === 'fill' || kind === 'select') a.hint = hintFrom(a.pick?.locator);
+      if (a.kind === 'fill' || a.kind === 'select' || a.kind === 'upload') a.hint = hintFrom(a.pick?.locator);
     })();
-    chain = chain.then(() => work).then(() => announce(a));
+    chain = chain.then(() => work).then(() => {
+      if (rec.actions.includes(a)) announce(a);
+    });
   };
 
   await context._enableRecorder({ mode: 'recording', recorderMode: 'api', language: 'jsonl' }, {

@@ -104,4 +104,40 @@ describe.skipIf(!enabled)('recorder on WordPress', () => {
     expect(wp('post', 'get', String(id), '--field=post_status')).toBe('draft');
     expect(wp('post', 'list', '--post_type=post', '--post_status=draft', `--title=${title}`, '--format=count')).toBe('1');
   }, 120_000);
+
+  it('records a body typed into TinyMCE (an iframe); the draft replays with a new title and body', async () => {
+    const stamp = Date.now();
+    const s = await startRecording({ allowedOrigins: [ORIGIN], start: '/wp-admin/post-new.php', storageStatePath: statePath, locale: 'en-US', headless: true });
+    await s.page.getByLabel('Add title').fill(`Rich original ${stamp}`);
+    const editor = s.page.frameLocator('#content_ifr');
+    await editor.locator('body').click();
+    await s.page.keyboard.type('First body text');
+    await s.page.waitForTimeout(2000); // like a person: WordPress ignores Save while its autosave is in flight
+    await s.page.getByRole('button', { name: 'Save Draft' }).click({ delay: 100 });
+    await s.page.waitForURL(/post\.php\?post=\d+&action=edit/);
+    await s.page.waitForTimeout(800);
+    const rec = await s.stop();
+
+    const built = buildRail(rec, { name: 'wp_rich_draft', risk: 'write', authProfile: 'wp_admin' });
+    const rail = compileRailSource(toYaml(built), { file: 'wp_rich_draft.rail.yaml', profiles: new Map([['wp_admin', profile]]) });
+    const fills = rail.doc.steps.filter((st) => 'fill' in st) as Array<{ fill: { frame?: unknown }; value: string }>;
+    expect(fills).toHaveLength(2);
+    expect(fills[1]?.fill.frame).toBeDefined(); // the body is typed inside the editor iframe
+    const g = checkGrounding(rail, rec, { name: 'wp_rich_draft', risk: 'write', allowed_origins: [ORIGIN], auth_profile: 'wp_admin' });
+    expect(g.diagnostics.filter((d) => d.level === 'error')).toEqual([]);
+
+    const names = Object.keys(rail.doc.params.properties);
+    expect(names).toHaveLength(2);
+    const title = `Rich replay ${stamp}`;
+    const params = { [names[0] as string]: title, [names[1] as string]: 'Second body text' };
+    expect(rail.validateParams(params)).toBe(true);
+    const r = await executor.run(
+      { rail, params, profile, storageStatePath: statePath },
+      { callId: 'it-rich', deadline: Date.now() + rail.callTimeoutMs, onCommitting: () => true },
+    );
+    expect(r.error).toBeUndefined();
+    const id = r.data?.post_id as number;
+    expect(wp('post', 'get', String(id), '--field=post_title')).toBe(title);
+    expect(wp('post', 'get', String(id), '--field=post_content')).toContain('Second body text');
+  }, 120_000);
 });

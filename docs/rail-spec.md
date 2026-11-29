@@ -90,13 +90,21 @@ params:
 | `placeholder` | `getByPlaceholder` | `{ placeholder: "Search posts" }` |
 | `testid` | `getByTestId` | `{ testid: "submit" }` |
 | `text` | `getByText(text, { exact })` | `{ text: "Move to Trash" }` |
+| `alt` | `getByAltText(alt, { exact })` | `{ alt: "Company logo" }` |
+| `title` | `getByTitle(title, { exact })` | `{ title: "Delete row" }` |
 | `css` | `locator(css)` | `{ css: "#the-list tr" }` — 产生 warning（R9） |
 
 修饰：
 - `exact`：默认 `true`，大小写敏感的整串匹配。设为 `false` 时为大小写不敏感的子串匹配。两种模式下 Playwright 都会规范化空白。
 - `within`：另一个定位器，把查找范围限定在它内部，例如 `{ role: link, name: "Edit", within: { css: "#post-42" } }`。
+- `has_text`：只保留包含这段文字的匹配（大小写不敏感的子串，即 Playwright 的 `filter({ hasText })`），例如 `{ role: listitem, has_text: "Beta" }`。可用模板。
+- `visible: true`：只保留可见的匹配（`filter({ visible: true })`），用于页面上有隐藏副本的情况。
+- `frame`：元素在这个定位器找到的 iframe 里（`contentFrame()`）。嵌套的 iframe 由 frame 定位器自己的 `frame` 表示，例如
+  `{ label: "Body", frame: { css: "#editor", frame: { css: "#outer" } } }`。iframe 里的页面同样受域名锁约束：来自白名单之外的 iframe 不会加载。
 
-不支持 XPath，也不支持 `nth` / `first` —— 匹配多个就是歧义，应该通过 `within` 收窄，而不是挑一个。
+解析顺序：先进入 `frame`，再在 `within` 的范围内找，最后应用 `has_text` / `visible` 筛选。
+
+不支持 XPath，也不支持 `nth` / `first` —— 匹配多个就是歧义，应该通过 `within` / `has_text` 收窄，而不是挑一个。
 
 **严格性**：执行动作时，匹配数必须恰好为 1。
 - `0`（等到步骤超时）→ `LOCATOR_NOT_FOUND`；
@@ -121,6 +129,7 @@ params:
 | `hover` | `hover: <Locator>` | 鼠标悬停，用于展开悬停菜单、显示行内操作链接 |
 | `clear` | `clear: <Locator>` | 清空输入框 |
 | `press` | `press: <Locator>`，`key: Enter \| Tab \| Escape` | 按键（白名单） |
+| `upload` | `upload: <Locator>`，`files: [<模板串>, …]` | 选择要上传的文件（见 3.3） |
 | `wait_for` | `wait_for: { visible \| hidden: <Locator> }` 或 `{ url_matches: <regex> }` | 显式等待 |
 | `assert` | `assert: <Expect>` | 纯检查，不操作页面；常用于前置核对 |
 | `custom` | `custom: <动作名>`，`args: { … }` | 调用在代码中注册的自定义动作（见 3.1） |
@@ -143,7 +152,7 @@ Playwright 在每个动作前会自动等待元素满足可操作条件（已挂
 
 ### 3.1 自定义动作
 
-白名单覆盖不了的交互（富文本编辑器、拖拽排序等）用自定义动作扩展。自定义动作**写在代码里**（`src/actions/`），
+白名单覆盖不了的交互（拖拽排序、需要格式操作的富文本等；纯文本的 contenteditable 可以直接用 `fill`）用自定义动作扩展。自定义动作**写在代码里**（`src/actions/`），
 经过代码审阅后注册；YAML 中只能按名字引用，**不能在 YAML 里写 JS**。
 
 ```ts
@@ -193,6 +202,21 @@ export default defineAction({
   错误信息只包含对话框类型和 rail 中的文字，不包含页面上的提示文字。
 - 声明了的对话框在步骤超时前没有出现 → `ASSERTION_FAILED`。
 - `dialog` 只能用于有动作的步骤（R18）。
+
+### 3.3 文件上传
+
+```yaml
+- upload: { label: "Attachment" }
+  files: ["{{attachment}}"]     # 1–10 个文件名，可用模板
+  commit: true
+```
+
+- 文件只能来自**上传目录**：环境变量 `PAGERAIL_UPLOAD_DIR`，默认 `~/.pagerail/uploads/`。`files` 中的每一项（模板渲染后）必须是该目录下
+  一个普通文件的**文件名**：不能包含路径分隔符、`..`、盘符，不能是符号链接或目录，大小不超过 50 MB。
+- Gateway 在调用**入队前**检查，不满足即 `INVALID_PARAMS`（`REJECTED`，不会产生副作用）；执行器在上传前再检查一次。
+  错误信息不包含文件名之外的路径信息。
+- 上传会把本地文件发送到网站：不能用于 read rail，步骤须为 commit 步骤或位于第一个 commit 步骤之后（R19）。
+- 文件名参数建议声明 `pattern: "^[^\\\\/:]+$"`，让不合规的输入在参数校验阶段就被拒绝。
 
 ## 4. 期望（Expect）
 
@@ -404,6 +428,7 @@ idempotency:
 | R16 | W | 使用了 `custom` 动作（提示审阅其实现） |
 | R17 | E | `number` 类型参数不能用于模板 |
 | R18 | E | `dialog` 只能用于有动作的步骤，不能用于 `assert` / `wait_for` |
+| R19 | E | `upload` 不能用于 read rail；所在步骤须为 commit 步骤或位于第一个 commit 步骤之后；`files` 中的字面量部分不能包含路径 |
 
 所有正则在运行时同样以 `u` 标志编译。
 

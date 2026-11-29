@@ -40,6 +40,7 @@ export function agentView(rec: Recording, meta: DraftMeta, brief: string, notes:
       ...(a.kind === 'fill' ? (a.sensitive ? { sensitive: true, value: null } : { value: a.value }) : {}),
       ...(a.option !== undefined ? { option: a.option } : {}),
       ...(a.key ? { key: a.key } : {}),
+      ...(a.kind === 'upload' ? { files: a.files ?? [] } : {}),
       ...(a.kind === 'goto' ? { url: a.url, ...(a.auto ? { not_triggered_by_a_click: true } : {}) } : {}),
       ...(a.kind === 'extract' ? { output_field_hint: a.hint ?? '' } : {}),
       sent_write_request: a.responses.some((r) => !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS),
@@ -99,6 +100,7 @@ export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: s
 - **D4** \`fill\` 的 value、\`select\` 的 option、\`goto\` 的地址，代入录制时的值后必须与录制一致。密码类输入（\`sensitive: true\`）的 value 只能是一个声明了 \`x-sensitive: true\` 的参数。
 - **D5** 对应操作的 \`sent_write_request\` 为 true 的步骤，必须标 \`commit: true\`。
 - **D6** 录制时的取值必须满足你写的参数约束（maxLength、pattern、enum…）。
+- 上传（\`upload\`）只能从作者机器上的上传目录里按文件名选文件（\`files\` 里只能是文件名或参数，不能含路径），并且必须是 commit 步骤（R19）。
 - **D9** 录制时弹出过对话框的步骤，必须用 \`dialog\` 声明，且 \`type\` 和 \`action\` 与作者当时的选择（\`dialog_answers\`）一致；\`message_contains\` 必须是录制到的提示文字的一部分。没弹出对话框的步骤不能声明 \`dialog\`。
 - 另外必须通过 rail-spec.md 第 8 节的全部静态检查（R1–R17），例如最后一个 commit 步骤要有强证据（R13）。
 
@@ -110,6 +112,7 @@ export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: s
 - 副作用边界：第一个 \`commit: true\` 的步骤之后就可能已经改动了数据，宁早勿晚。
 - 破坏性操作在 commit 之前加 \`assert\` 前置核对（参见规格 10.3 的 \`expected_title\`）。
 - 期望只写能证明"成功了"的条件；状态提示文字取稳定的片段，不要包含调用方传入的值或计数。
+- 有的页面在输入后会自动保存，保存期间提交会被忽略；如果作者的讲解或录制（输入后的写请求）显示了这种情况，在提交前加 \`wait_for\` 等待自动保存完成的标志。
 - 输出只返回作者要的字段，string 必须有 \`maxLength\`。
 
 ## 试跑数据（\`trial.json\`，可选）

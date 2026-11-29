@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs';
 import type { ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult } from '../executor/executor.js';
+import { checkUploads } from '../executor/uploads.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
@@ -138,6 +139,12 @@ export class Gateway {
       return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `参数不符合 schema：${where}`), t0);
     }
     const params = raw as Record<string, unknown>;
+    // uploads: only files from the upload directory, checked before anything is queued
+    const upload = checkUploads(rail.doc.steps, params);
+    if (upload) {
+      this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
+      return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `step ${upload.step}: 上传文件不可用（${upload.problem}）`), t0);
+    }
     const paramsHash = sha256(canonicalJson(params));
 
     // ---- rate limit (RATE_LIMITED rejections themselves are not counted) ----

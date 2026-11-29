@@ -15,4 +15,6 @@ export const paths = {
   tracesDir: () => join(pagerailHome(), 'traces'),
   /** Authoritative copies of recordings (the workspace copy given to the authoring agent may be edited). */
   draftRecord: (name: string) => join(pagerailHome(), 'drafts', name),
+  /** The only directory `upload` steps may take files from. */
+  uploadDir: () => process.env.PAGERAIL_UPLOAD_DIR ?? join(pagerailHome(), 'uploads'),
 };

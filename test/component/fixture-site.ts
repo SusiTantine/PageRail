@@ -89,6 +89,27 @@ export async function startFixtureSite(): Promise<FixtureSite> {
           return html('<h1>Log in</h1>');
         case '/already':
           return html(`<button onclick="void 0">Noop</button>`);
+        // ---- iframes, rich text, more locator forms, uploads
+        case '/frame-host':
+          return html(`<h1>Host</h1><iframe id="ed" src="/frame-inner" style="width:500px;height:200px"></iframe>`);
+        case '/frame-inner':
+          return html(`<label>Frame field <input id="ff"></label><button onclick="document.getElementById('o').textContent = document.getElementById('ff').value">Copy</button><p id="o"></p>`);
+        case '/rich':
+          return html(`<div id="body" contenteditable="true" aria-label="Body" style="min-height:40px;border:1px solid"></div>`
+            + `<button onclick="document.getElementById('o').textContent = document.getElementById('body').innerText">Preview</button><p id="o"></p>`);
+        case '/forms':
+          return html(`<img alt="Company logo" src="data:," onclick="document.getElementById('o').textContent='logo'" style="width:20px;height:20px">`
+            + `<span title="Delete row" onclick="document.getElementById('o').textContent='deleted'">x</span>`
+            + `<ul><li>Alpha <button onclick="document.getElementById('o').textContent='alpha'">Open</button></li>`
+            + `<li>Beta <button onclick="document.getElementById('o').textContent='beta'">Open</button></li></ul>`
+            + `<button style="display:none">Export</button><button onclick="document.getElementById('o').textContent='export'">Export</button><p id="o"></p>`);
+        case '/upload-form':
+          return html(`<form method="post" action="/uploaded" enctype="multipart/form-data"><label>Attachment <input type="file" name="f"></label><button>Send</button></form>`);
+        case '/uploaded': {
+          const m = /filename="([^"]*)"/.exec(body);
+          posts.push(`upload:${m?.[1] ?? ''}`);
+          return redirect('/item?id=1');
+        }
         // ---- dialogs
         case '/confirm':
           return html(`<button onclick="document.getElementById('o').textContent = String(confirm('Delete item 7?'))">Delete</button><p id="o">none</p>`);
@@ -114,6 +135,8 @@ export async function startFixtureSite(): Promise<FixtureSite> {
           const n = q.length;
           return html(`<h1>Results</h1><p id="total">${n} results (${url.searchParams.get('sort')}${url.searchParams.get('drafts') ? ', drafts' : ''})</p>`);
         }
+        case '/rec-upload':
+          return html(`<label>Title <input id="t"></label><label>Attachment <input type="file" id="f"></label>`);
         case '/rec-pw':
           return html(`<label>Secret <input type="password"></label><button>Go</button>`);
         case '/spa':

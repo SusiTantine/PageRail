@@ -18,6 +18,7 @@ import { installDomainLock } from './domain-lock.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
 import { describeLocator, toLocator } from './locator.js';
+import { resolveUploadFile } from './uploads.js';
 
 export interface ExecutorOptions {
   /** e.g. "msedge" to use the system Edge instead of Playwright's Chromium. */
@@ -290,6 +291,14 @@ async function runStep(rt: StepRuntime, step: Step, allowedOrigins: readonly str
       case 'press':
         await loc(s.press as Locator).press(s.key as string, { timeout: timeout() });
         break;
+      case 'upload': {
+        // re-checked here (the Gateway checked before queueing): the directory may have changed since
+        const files = (s.files as string[]).map((t) => resolveUploadFile(lit(t)));
+        const bad = files.find((f) => 'problem' in f);
+        if (bad && 'problem' in bad) throw new RailError('INVALID_PARAMS', `${rt.label}: upload file not available (${bad.problem})`, rt.stepIndex);
+        await loc(s.upload as Locator).setInputFiles(files.map((f) => (f as { path: string }).path), { timeout: timeout() });
+        break;
+      }
       case 'custom':
         throw new RailError('INTERNAL', `${rt.label}: custom actions are not available in this build`, rt.stepIndex);
     }

@@ -118,7 +118,7 @@ function locatorOf(step: Step): Locator | undefined {
 }
 
 const RECORDED_KIND: Partial<Record<string, RecordedAction['kind']>> = {
-  goto: 'goto', click: 'click', dblclick: 'dblclick', fill: 'fill', clear: 'fill', select: 'select', check: 'check', uncheck: 'uncheck', press: 'press',
+  goto: 'goto', click: 'click', dblclick: 'dblclick', hover: 'hover', fill: 'fill', clear: 'fill', select: 'select', check: 'check', uncheck: 'uncheck', press: 'press', upload: 'upload',
 };
 
 const isMutating = (a: RecordedAction) =>
@@ -168,6 +168,16 @@ function matchStep(step: Step, a: RecordedAction, base: string, samples: Samples
     return u ?? { reason: 'D4', message: '选择的选项与录制的不一致' };
   }
   if (k === 'press' && s.key !== a.key) return { reason: 'D4', message: `录制的按键是 ${a.key}` };
+  if (k === 'upload') {
+    const files = s.files as string[];
+    const recorded = a.files ?? [];
+    if (files.length !== recorded.length) return { reason: 'D4', message: `录制时上传了 ${recorded.length} 个文件` };
+    for (const [j, f] of files.entries()) {
+      const u = unify(f, recorded[j] as string, 'literal', out, params);
+      if (!u) return { reason: 'D4', message: '上传的文件名与录制的不一致' };
+      out = u;
+    }
+  }
   return out;
 }
 
@@ -255,10 +265,6 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
     const path = `/steps/${si}`;
     const k = actionOf(step);
     if (k === 'assert' || k === 'wait_for') return void mapping.push(null);
-    if (k === 'hover') {
-      warn('D2', path, 'hover 无法录制，未经核对：请在试跑中确认它不会改动数据');
-      return void mapping.push(null);
-    }
     const kind = RECORDED_KIND[k];
     if (!kind) {
       err('D2', path, `${k} 步骤没有对应的录制操作；录制包里的 rail 只能使用录制到的操作（custom 等需人工另行添加）`);
@@ -284,6 +290,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
       return;
     }
     mapping.push(null);
+    if (k === 'hover') return void warn('D2', path, '录制中没有对应的悬停操作，未经核对：请在试跑中确认它不会改动数据');
     if (firstReason) err(firstReason.reason, path, `第 ${firstReason.at} 个录制操作：${firstReason.message}`);
     else err('D2', path, `录制中（按顺序，在上一步对应的操作之后）没有可对应的 ${kind} 操作`);
   });

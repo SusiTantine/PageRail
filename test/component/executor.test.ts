@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type ExecControl, type ExecResult, Executor } from '../../src/executor/executor.js';
 import type { AuthProfile } from '../../src/profiles.js';
@@ -80,6 +83,81 @@ describe('happy path', () => {
   it('closes popups opened by the page', async () => {
     const r = await run([{ goto: '/popup' }, { click: { role: 'link', name: 'Open' } }]);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe('iframes, rich text and more locator forms', () => {
+  const inFrame = (l: object) => ({ ...l, frame: { css: '#ed' } });
+  it('acts inside an iframe', async () => {
+    const r = await run([
+      { goto: '/frame-host' },
+      { fill: inFrame({ label: 'Frame field' }), value: '{{title}}' },
+      { click: inFrame({ role: 'button', name: 'Copy' }), expect: { text: { locator: inFrame({ css: '#o' }), equals: 'hello' } } },
+    ]);
+    expect(r.error).toBeUndefined();
+  });
+  it('fills a contenteditable element (plain text)', async () => {
+    const r = await run([
+      { goto: '/rich' },
+      { fill: { label: 'Body' }, value: '{{title}}' },
+      { click: { role: 'button', name: 'Preview' }, expect: { text: { locator: { css: '#o' }, equals: 'hello' } } },
+    ]);
+    expect(r.error).toBeUndefined();
+  });
+  it.each([
+    ['alt', { alt: 'Company logo' }, 'logo'],
+    ['title', { title: 'Delete row' }, 'deleted'],
+    ['has_text', { role: 'listitem', has_text: 'Beta' }, 'beta'],
+    ['visible', { role: 'button', name: 'Export', visible: true }, 'export'],
+  ])('locates by %s', async (_, loc, shown) => {
+    const target = 'has_text' in loc ? { role: 'button', name: 'Open', within: loc } : loc;
+    const r = await run([{ goto: '/forms' }, { click: target, expect: { text: { locator: { css: '#o' }, equals: shown } } }]);
+    expect(r.error).toBeUndefined();
+  });
+  it('without has_text / visible the same locators are ambiguous', async () => {
+    const r = await run([{ goto: '/forms' }, { click: { role: 'button', name: 'Open' } }]);
+    expect(r.error?.code).toBe('LOCATOR_AMBIGUOUS');
+    // css does not skip hidden elements: two "Export" buttons, one of them hidden
+    const hidden = await run([{ goto: '/forms' }, { click: { css: 'button:text-is("Export")' } }]);
+    expect(hidden.error?.code).toBe('LOCATOR_AMBIGUOUS');
+  });
+});
+
+describe('uploads: only files from the upload directory', () => {
+  const steps = (file: string) => [
+    { goto: '/upload-form' },
+    { upload: { label: 'Attachment' }, files: [file], commit: true },
+    { click: { role: 'button', name: 'Send' }, commit: true, expect: { response: { method: 'POST', url_matches: '/uploaded$', status: 302 } } },
+  ];
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'pagerail-uploads-'));
+    writeFileSync(join(dir, 'report.txt'), 'quarterly numbers');
+    mkdirSync(join(dir, 'sub'));
+    process.env.PAGERAIL_UPLOAD_DIR = dir;
+  });
+  afterAll(() => {
+    delete process.env.PAGERAIL_UPLOAD_DIR;
+  });
+
+  it('uploads a file named by a parameter', async () => {
+    const r = await run(steps('{{title}}'), {}, { params: { title: 'report.txt' } });
+    expect(r.error).toBeUndefined();
+    expect(site.posts).toEqual(['upload:report.txt']);
+  });
+  it.each([['../secret.txt'], ['sub'], ['missing.txt'], [join('C:', 'Windows', 'win.ini')]])('refuses %s before touching the site', async (name) => {
+    const r = await run(steps('{{title}}'), {}, { params: { title: name } });
+    expect(r.error?.code).toBe('INVALID_PARAMS');
+    expect(site.posts).toEqual([]);
+  });
+  it('refuses a symbolic link even if it points into the directory', async () => {
+    try {
+      symlinkSync(join(dir, 'report.txt'), join(dir, 'link.txt'));
+    } catch {
+      return; // creating symlinks needs extra rights on Windows
+    }
+    const r = await run(steps('link.txt'));
+    expect(r.error?.code).toBe('INVALID_PARAMS');
   });
 });
 

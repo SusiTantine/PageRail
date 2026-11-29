@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildRail, statusPhrase, toSnake, urlPattern } from '../../src/recorder/build.js';
 import { type RecordedAction, type Recording, parseEvent, parsePwAction } from '../../src/recorder/record.js';
-import { fromPlaywrightLocator, tighten } from '../../src/recorder/pw-locator.js';
+import { frameFromPath, fromPlaywrightLocator, tighten } from '../../src/recorder/pw-locator.js';
 import { toYaml } from '../../src/recorder/to-yaml.js';
 import { compileRailObject, compileRailSource } from '../../src/spec/compile.js';
 import { checkRegex } from '../../src/spec/regex.js';
@@ -234,6 +234,14 @@ describe('fromPlaywrightLocator (Playwright recorder "jsonl" locators)', () => {
     ['test id', { kind: 'test-id', body: 'submit' }, { testid: 'submit' }, false],
     ['css', { kind: 'default', body: '#row-2' }, { css: '#row-2' }, false],
     ['chain → within', { kind: 'default', body: '#row-2', next: role('button', 'Edit') }, { role: 'button', name: 'Edit', exact: false, within: { css: '#row-2' } }, true],
+    ['alt', { kind: 'alt', body: 'Logo', options: { exact: true } }, { alt: 'Logo' }, false],
+    ['title', { kind: 'title', body: 'Delete row', options: { exact: false } }, { title: 'Delete row', exact: false }, true],
+    ['has-text filter', { kind: 'role', body: 'listitem', options: { attrs: [] }, next: { kind: 'has-text', body: 'Beta' } }, { role: 'listitem', has_text: 'Beta' }, false],
+    ['visible filter', { kind: 'default', body: 'button', next: { kind: 'visible', body: 'true' } }, { css: 'button', visible: true }, false],
+    ['frame-locator', { kind: 'frame-locator', body: '#ed', next: role('button', 'Copy') }, { role: 'button', name: 'Copy', exact: false, frame: { css: '#ed' } }, true],
+    ['contentFrame', { kind: 'default', body: 'iframe.a', next: { kind: 'frame', body: '', next: { kind: 'test-id', body: 'x' } } }, { testid: 'x', frame: { css: 'iframe.a' } }, false],
+    ['nested iframes and within', { kind: 'frame-locator', body: '#outer', next: { kind: 'frame-locator', body: '#inner', next: { kind: 'default', body: '#row', next: role('button', 'Go') } } },
+      { role: 'button', name: 'Go', exact: false, within: { css: '#row', frame: { css: '#inner', frame: { css: '#outer' } } } }, true],
   ])('%s', (_, pw, locator, loose) => expect(fromPlaywrightLocator(pw)).toEqual({ locator, loose }));
 
   it.each([
@@ -241,10 +249,20 @@ describe('fromPlaywrightLocator (Playwright recorder "jsonl" locators)', () => {
     ['role attributes', { kind: 'role', body: 'heading', options: { attrs: [{ name: 'level', value: 2 }] } }],
     ['xpath', { kind: 'default', body: '//div' }],
     ['frame', { kind: 'frame-locator', body: 'iframe' }],
-    ['alt text', { kind: 'alt', body: 'logo', options: {} }],
+    ['has-not-text', { kind: 'default', body: 'li', next: { kind: 'has-not-text', body: 'x' } }],
+    ['visible: false', { kind: 'default', body: 'li', next: { kind: 'visible', body: 'false' } }],
+    ['a locator that stops at an iframe', { kind: 'frame-locator', body: '#ed' }],
     ['regex name', { kind: 'role', body: 'button', options: { attrs: [], name: { source: 'x' } } }],
     ['template-like text', { kind: 'text', body: '{{title}}', options: {} }],
   ])('reports %s instead of approximating it', (_, pw) => expect(fromPlaywrightLocator(pw)).toHaveProperty('problem'));
+
+  it('frameFromPath: the iframe chain of an action, outermost first', () => {
+    expect(frameFromPath(['#outer', 'iframe[name="ed"]'])).toEqual({ css: 'iframe[name="ed"]', frame: { css: '#outer' } });
+    expect(frameFromPath([])).toBeUndefined();
+    expect(typeof frameFromPath(['internal:role=x'])).toBe('string');
+    // a recorded action inside the iframe gets it as `frame`
+    expect(fromPlaywrightLocator(role('button', 'Copy', true), { css: '#ed' })).toEqual({ locator: { role: 'button', name: 'Copy', frame: { css: '#ed' } }, loose: false });
+  });
 
   it('tighten removes exact: false at every level', () => {
     expect(tighten({ role: 'button', name: 'Edit', exact: false, within: { label: 'Row', exact: false } })).toEqual({

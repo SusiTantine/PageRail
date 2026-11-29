@@ -9,12 +9,20 @@ export interface Locator {
   placeholder?: string;
   testid?: string;
   text?: string;
+  alt?: string;
+  title?: string;
   css?: string;
   exact?: boolean;
+  /** Keep only matches that contain this text (case-insensitive substring, like Playwright's filter). */
+  has_text?: string;
+  /** Keep only visible matches. */
+  visible?: true;
   within?: Locator;
+  /** The element is inside the iframe this locator finds (nested iframes: the frame locator has its own `frame`). */
+  frame?: Locator;
 }
 
-export const LOCATOR_PRIMARY_KEYS = ['role', 'label', 'placeholder', 'testid', 'text', 'css'] as const;
+export const LOCATOR_PRIMARY_KEYS = ['role', 'label', 'placeholder', 'testid', 'text', 'alt', 'title', 'css'] as const;
 
 export type MatchMode = 'normalized' | 'exact';
 export type StatusSpec = number | string | Array<number | string>;
@@ -70,6 +78,7 @@ export type Step = StepCommon &
     | { dblclick: Locator }
     | { hover: Locator }
     | { clear: Locator }
+    | { upload: Locator; files: string[] }
     | { press: Locator; key: 'Enter' | 'Tab' | 'Escape' }
     | { wait_for: { visible?: Locator; hidden?: Locator; url_matches?: string } }
     | { assert: Expect }
@@ -78,7 +87,7 @@ export type Step = StepCommon &
 
 export const ACTION_KEYS = [
   'goto', 'go_back', 'reload', 'fill', 'select', 'check', 'uncheck', 'click', 'dblclick',
-  'hover', 'clear', 'press', 'wait_for', 'assert', 'custom',
+  'hover', 'clear', 'press', 'upload', 'wait_for', 'assert', 'custom',
 ] as const;
 export type ActionKey = (typeof ACTION_KEYS)[number];
 

@@ -320,3 +320,79 @@ describe('dialogs are left to the author and recorded as answered', () => {
     expect(replay.error).toBeUndefined();
   });
 });
+
+describe('iframes, rich text and uploads (recorded, grounded, replayed with new data)', () => {
+  const grounded = (rail: CompiledRail, rec: Recording, name: string, risk: Risk) =>
+    checkGrounding(rail, rec, { name, risk, allowed_origins: [site.a] }).diagnostics.filter((d) => d.level === 'error');
+
+  it('acts inside an iframe', async () => {
+    const rec = await record('/frame-host', async (page) => {
+      const f = page.frameLocator('#ed');
+      await f.getByLabel('Frame field').fill('abc');
+      await f.getByRole('button', { name: 'Copy' }).click({ delay: 50 });
+    });
+    const { rail } = compile(rec, 'fixture_frame', 'read');
+    expect(tightSteps(rail, rec)).toEqual([
+      { goto: '/frame-host' },
+      { fill: { role: 'textbox', name: 'Frame field', frame: { css: '#ed' } }, value: '{{frame_field}}' },
+      { click: { role: 'button', name: 'Copy', frame: { css: '#ed' } } },
+    ]);
+    expect(grounded(rail, rec, 'fixture_frame', 'read')).toEqual([]);
+    const r = await executor.run({ rail, params: { frame_field: 'xyz' } }, ctl());
+    expect(r.error).toBeUndefined();
+  });
+
+  it('types into a contenteditable element', async () => {
+    const rec = await record('/rich', async (page) => {
+      await page.getByLabel('Body').click();
+      await page.keyboard.type('Hello rich');
+      await page.getByRole('button', { name: 'Preview' }).click({ delay: 50 });
+    });
+    const { rail } = compile(rec, 'fixture_rich', 'read');
+    expect(tightSteps(rail, rec).slice(1)).toEqual([
+      { fill: { label: 'Body' }, value: '{{body}}' }, // keystrokes merged into one fill; the focusing click folded in
+      { click: { role: 'button', name: 'Preview' } },
+    ]);
+    expect(grounded(rail, rec, 'fixture_rich', 'read')).toEqual([]);
+    const r = await executor.run({ rail, params: { body: 'Other text' } }, ctl());
+    expect(r.error).toBeUndefined();
+  });
+
+  it('uploads a file chosen by name from the upload directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pagerail-uploads-'));
+    writeFileSync(join(dir, 'q4.pdf'), '%PDF-1.4');
+    process.env.PAGERAIL_UPLOAD_DIR = dir;
+    try {
+      const rec = await record('/upload-form', async (page) => {
+        await page.getByLabel('Attachment').setInputFiles({ name: 'q3.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF') });
+        await page.getByRole('button', { name: 'Send' }).click({ delay: 80 });
+        await page.waitForURL(/\/item/);
+      });
+      expect(rec.actions.find((a) => a.kind === 'upload')?.files).toEqual(['q3.pdf']);
+      const { rail } = compile(rec, 'fixture_upload', 'write');
+      const steps = tightSteps(rail, rec) as Array<Record<string, unknown>>;
+      expect(steps[1]).toEqual({ upload: { role: 'button', name: 'Attachment' }, files: ['{{attachment}}'], commit: true });
+      expect(rail.doc.params.properties.attachment).toMatchObject({ type: 'string', pattern: '^[^\\\\/:]+$' });
+      expect(grounded(rail, rec, 'fixture_upload', 'write')).toEqual([]);
+
+      site.posts.length = 0;
+      const ok = await executor.run({ rail, params: { attachment: 'q4.pdf' } }, ctl());
+      expect(ok.error).toBeUndefined();
+      expect(site.posts).toEqual(['upload:q4.pdf']);
+      // the parameter constraint already refuses paths (and the executor refuses anything outside the directory)
+      expect(rail.validateParams({ attachment: '../q4.pdf' })).toBe(false);
+      const missing = await executor.run({ rail, params: { attachment: 'nope.pdf' } }, ctl());
+      expect(missing.error?.code).toBe('INVALID_PARAMS');
+    } finally {
+      delete process.env.PAGERAIL_UPLOAD_DIR;
+    }
+  });
+
+  it('right-clicks are skipped with a reason, not recorded as clicks', async () => {
+    const rec = await record('/form', async (page) => {
+      await page.getByRole('button', { name: 'Save' }).click({ button: 'right' });
+    });
+    expect(rec.actions.map((a) => a.kind)).toEqual(['goto']);
+    expect(rec.skipped.join()).toContain('右键');
+  });
+});

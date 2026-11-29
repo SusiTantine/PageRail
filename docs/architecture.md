@@ -407,13 +407,30 @@ Playwright 版本在 package.json 中锁定；接口不存在时录制直接报�
 **定位器**
 
 1. Playwright 生成的定位器在生成时就是唯一的，但它默认使用不区分大小写的子串匹配（`exact: false`）。
-2. 转换为 rail 定位器：`role`（+ `name`）/ `label` / `placeholder` / `text` / `testid` / `css`，链式定位 `A >> B` 转为 `{ …B, within: A }`。
-   rail 不支持的形式（`nth` / `first` / `last`、过滤器、iframe、alt / title、xpath、带属性条件的 role）不做近似，记为"跳过"并提示手写。
+2. 转换为 rail 定位器：`role`（+ `name`）/ `label` / `placeholder` / `text` / `alt` / `title` / `testid` / `css`；链式定位 `A >> B` 转为 `{ …B, within: A }`；
+   `filter({ hasText })` / `filter({ visible: true })` 转为 `has_text` / `visible`；动作所在的 iframe（录制器给出的 `framePath`）和定位器中的
+   `frameLocator` / `contentFrame` 转为 `frame`。rail 不支持的形式（`nth` / `first` / `last`、`hasNot` / `hasNotText` / `has`、`and` / `or`、xpath、
+   带属性条件的 role）不做近似，记为"跳过"并提示手写。
 3. 收紧：在页面还没变化时，用 Playwright 确认去掉 `exact: false` 之后仍然恰好匹配到同一个元素（与录制器给出的原始 selector 指向的元素比对），确认则采用精确匹配。
    同一文档中已确认过的相同定位器直接沿用（例如在刚填写的输入框里按回车）。
 4. 来不及确认（页面已跳转）时保留 Playwright 的原样形式 `exact: false`，它由 Playwright 保证唯一，只是匹配更宽松。
 
 输出字段（Alt+点击）和状态提示不是 Playwright 录制的对象，它们的定位器由注入脚本按第 2 节的优先级生成（不使用文字本身），同样经 Playwright 复核唯一性。
+
+**覆盖范围**：Playwright 录制器可能报告的每一种动作（16 种）和每一种定位器形式（21 种），在 `record.ts` 的 `PW_ACTION_HANDLING`
+和 `pw-locator.ts` 的 `PW_LOCATOR_KINDS` 中都有明确的处理（转换，或跳过并说明原因）。`test/unit/playwright-coverage.test.ts` 从已安装的
+Playwright 的代码生成器中读出这两份清单并与之比对，Playwright 升级后多出新的种类时测试失败，不会被悄悄丢弃。
+
+| 录制器动作 | 生成的步骤 |
+|---|---|
+| `navigate`（浏览器界面中的导航） | `goto` |
+| `click`（`clickCount` ≥ 2 时） | `click` / `dblclick` |
+| `hover` | `hover` |
+| `fill`（文本框、textarea、contenteditable） | `fill` |
+| `press` / `select` / `check` / `uncheck` | 同名步骤 |
+| `setInputFiles`（以及浏览器上报为 `C:\fakepath\…` 的 fill） | `upload`，文件名作为参数（3.3） |
+| `openPage` / `closePage` | 忽略：rail 只在一个页面中执行 |
+| `assertText` / `assertValue` / `assertChecked` / `assertVisible` / `assertSnapshot` | 跳过：只由 Playwright Inspector 的断言工具产生，PageRail 的录制模式不提供 |
 
 **几类不进入步骤的操作**
 
@@ -421,7 +438,8 @@ Playwright 版本在 package.json 中锁定；接口不存在时录制直接报�
 |---|---|
 | 填写前为聚焦而点击输入框 / 下拉框 | 并入随后的 fill / select |
 | 在表单中按回车时浏览器隐式"点击"提交按钮 | 只保留回车这一步 |
-| 带 Ctrl / Shift / Meta 的点击、Enter / Tab / Escape 以外的按键、文件上传、拖拽、iframe 内的操作 | 跳过并写入 TODO |
+| 带 Ctrl / Shift / Meta 的点击、右键 / 中键点击、Enter / Tab / Escape 以外的按键、iframe 无法用 css 表示的情况 | 跳过并写入 TODO |
+| 拖拽 | Playwright 的录制器不记录拖拽，录制包中也没有；需要手写（自定义动作） |
 | 不是由页面内操作引起的导航（地址栏、刷新、脚本跳转） | 记为 `goto` 并标注 TODO；Playwright 录制器只报告浏览器界面里发起的导航，其余的由"距上一次用户操作超过 1.5 s"兜底 |
 
 **参数与密码**：录制到的填写值会交给编写 rail 的 Agent 判断是参数还是固定值；规则基线草稿把每个 fill 的值都设为参数（`--literal` 保留为字面量）。

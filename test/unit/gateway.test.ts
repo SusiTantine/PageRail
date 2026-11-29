@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,6 +30,7 @@ const RAILS = new Map(
     mkRail('demo_delete', 'destructive'),
     mkRail('demo_read', 'read'),
     mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
+    mkRail('demo_upload', 'write', { steps: [{ goto: '/x' }, { upload: { label: 'File' }, files: ['{{title}}'], commit: true }, saveStep] }),
   ].map((r) => [r.doc.name, r]),
 );
 
@@ -340,5 +341,26 @@ describe('rate limiting', () => {
     await call('demo_limited', { title: 1 });
     await call('demo_limited', { title: 2 });
     expect(code(await call('demo_limited', { title: 'ok' }))).toBe('RATE_LIMITED');
+  });
+});
+
+describe('uploads', () => {
+  it('only files from the upload directory get queued; anything else is rejected before execution', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pagerail-up-'));
+    writeFileSync(join(dir, 'ok.txt'), 'x');
+    mkdirSync(join(dir, 'folder'));
+    process.env.PAGERAIL_UPLOAD_DIR = dir;
+    try {
+      const { call, exec } = setup();
+      expect((await call('demo_upload', { title: 'ok.txt' })).status).toBe('SUCCEEDED');
+      for (const bad of ['../ok.txt', '..\\ok.txt', 'sub\\ok.txt', 'folder', 'missing.txt', 'C:x', '..']) {
+        const r = await call('demo_upload', { title: bad });
+        expect(r).toMatchObject({ status: 'REJECTED', side_effect: 'none', error: { code: 'INVALID_PARAMS' } });
+        expect(r.error?.message).not.toContain(dir);
+      }
+      expect(exec.runs.map((x) => x.rail)).toEqual(['demo_upload']); // only the good one reached the executor
+    } finally {
+      delete process.env.PAGERAIL_UPLOAD_DIR;
+    }
   });
 });

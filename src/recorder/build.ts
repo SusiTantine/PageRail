@@ -129,7 +129,6 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
       next.responses.unshift(...a.responses);
       next.urls.unshift(...a.urls);
       next.statuses.unshift(...a.statuses);
-      next.notes.unshift(...a.notes);
       continue;
     }
     const prev = actions[actions.length - 1];
@@ -137,7 +136,6 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
       a.responses.unshift(...prev.responses);
       a.urls.unshift(...prev.urls);
       a.statuses.unshift(...prev.statuses);
-      a.notes.unshift(...prev.notes);
       actions.pop();
     }
     if (a.kind !== 'goto' && !a.pick) {

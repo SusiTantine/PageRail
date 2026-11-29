@@ -4,8 +4,8 @@
  *
  * User actions (click, fill, select, press …) and their locators come from Playwright's own recorder
  * (record.ts). This script only adds what Playwright does not record:
- *  - the note overlay (the author explains a step) and Alt+click output fields; both are intercepted in the
- *    window capture phase, before Playwright's recorder (document capture) or the page can see them;
+ *  - Alt+click output fields, intercepted in the window capture phase, before Playwright's recorder
+ *    (document capture) or the page can see them;
  *  - status messages (evidence candidates for the commit step);
  *  - gesture timestamps, so network requests are attributed to the right step;
  *  - password input activity, so a recorded password value is dropped.
@@ -161,42 +161,6 @@ export const RECORDER_SCRIPT = String.raw`(() => {
   };
   const hintOf = (el) => labelOf(el) || norm(el.getAttribute('placeholder')) || el.getAttribute('name') || el.id || '';
 
-  // ---- note overlay: the author explains the step just recorded (shadow DOM)
-  let host = null;
-  let noteBox = null;
-  let noteButton = null;
-  const fromOverlay = (e) => !!host && e.composedPath().includes(host);
-  const addNote = () => {
-    const t = noteBox.value.trim();
-    if (!t) return;
-    send({ t: 'note', seq: 0, cands: [], text: t });
-    noteBox.value = '';
-    const ok = host.shadowRoot.querySelector('.ok');
-    ok.textContent = '已添加';
-    setTimeout(() => { ok.textContent = ''; }, 1500);
-  };
-  const mountOverlay = () => {
-    if (host || !document.body) return;
-    host = document.createElement('pagerail-notes');
-    host.style.cssText = 'all: initial; position: fixed; right: 12px; bottom: 12px; z-index: 2147483647;';
-    const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = '<style>'
-      + '.box{font:13px/1.4 system-ui,sans-serif;background:#fff;color:#222;border:1px solid #e8590c;border-radius:6px;'
-      + 'box-shadow:0 2px 8px rgba(0,0,0,.2);padding:8px;width:280px}'
-      + '.head{font-weight:600;color:#e8590c;margin-bottom:4px}.last{color:#555;margin-bottom:6px;word-break:break-all}'
-      + '.tip{color:#888;font-size:12px;margin-top:4px}'
-      + 'textarea{box-sizing:border-box;width:100%;height:56px;font:inherit;resize:vertical}'
-      + 'button{margin-top:4px;font:inherit;cursor:pointer}.ok{color:#2b8a3e;display:inline-block;margin-left:8px}'
-      + '</style><div class="box"><div class="head">PageRail 录制中</div><div class="last">最近一步：（尚未记录）</div>'
-      + '<textarea placeholder="给最近一步加说明：业务含义、哪个值是参数、怎样算成功……"></textarea>'
-      + '<button type="button">添加说明</button><span class="ok"></span>'
-      + '<div class="tip">按住 Alt 点击页面元素：把它的文字加为输出字段</div></div>';
-    noteBox = root.querySelector('textarea');
-    noteButton = root.querySelector('button');
-    R.setLast = (text) => { root.querySelector('.last').textContent = '最近一步：' + text; };
-    document.body.appendChild(host);
-  };
-
   // ---- window capture phase: runs before Playwright's recorder and before the page
   const flash = (el) => { const o = el.style.outline; el.style.outline = '2px solid #e8590c'; setTimeout(() => { el.style.outline = o; }, 800); };
   const POINTER = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
@@ -205,15 +169,6 @@ export const RECORDER_SCRIPT = String.raw`(() => {
   const block = (e) => { e.stopImmediatePropagation(); };
   for (const type of POINTER) {
     window.addEventListener(type, (e) => {
-      if (fromOverlay(e)) {
-        block(e);
-        if (type === 'click' && e.composedPath().includes(noteButton)) addNote();
-        if (type === 'mousedown' || type === 'pointerdown') {
-          // focus still has to reach the textarea; nothing else in the overlay is interactive
-          if (e.composedPath().includes(noteBox)) setTimeout(() => noteBox.focus(), 0);
-        }
-        return;
-      }
       if (!e.isTrusted) return;
       if (type === 'pointerdown' || type === 'mousedown') altDown = e.altKey && e.button === 0;
       if (altDown) {
@@ -231,7 +186,6 @@ export const RECORDER_SCRIPT = String.raw`(() => {
   }
   for (const type of KEYS) {
     window.addEventListener(type, (e) => {
-      if (fromOverlay(e)) return block(e);
       if (!e.isTrusted) return;
       if (type === 'keydown' && !e.isComposing && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape')) send({ t: 'gesture', seq: 0, cands: [] });
       if (type === 'input' && isEl(e.target) && e.target.tagName === 'INPUT' && inputType(e.target) === 'password') send({ t: 'password', seq: 0, cands: [] });
@@ -253,7 +207,6 @@ export const RECORDER_SCRIPT = String.raw`(() => {
   };
   let timer = 0;
   const start = () => {
-    mountOverlay();
     scan();
     new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(scan, 300); })
       .observe(document.documentElement, { subtree: true, childList: true, characterData: true });

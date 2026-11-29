@@ -8,7 +8,7 @@ const O = 'http://localhost:8080';
 const META: DraftMeta = { name: 'wp_draft', risk: 'write', allowed_origins: [O], auth_profile: 'wp_admin' };
 const cand = (locator: Locator, verified = true) => ({ locator, unique: true, verified });
 const act = (kind: RecordedAction['kind'], extra: Partial<RecordedAction> = {}): RecordedAction => ({
-  kind, at: 1000, candidates: [], notes: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra,
+  kind, at: 1000, candidates: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra,
 });
 const TITLE = { role: 'textbox', name: 'Add title' };
 const SAVE = { role: 'button', name: 'Save Draft' };

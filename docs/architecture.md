@@ -395,14 +395,20 @@ PageRail 本身不调用 LLM；执行路径同样不调用 LLM。录制器负责
 | 来源 | 负责 |
 |---|---|
 | Playwright 自带的录制器（`npx playwright codegen` 背后的录制接口，挂在 PageRail 创建的 context 上） | 记录点击、双击、填写、勾选、下拉选择、按键、地址栏导航，并用 Playwright 自己的定位器生成器给出定位器 |
-| PageRail 注入脚本（`inject.ts`） | 讲解浮层；Alt+点击选取输出字段；扫描状态提示；上报"用户刚操作"的时间点和密码输入 |
+| PageRail 注入脚本（`inject.ts`） | Alt+点击选取输出字段；扫描状态提示；上报"用户刚操作"的时间点和密码输入 |
 | PageRail Node 端（`record.ts`） | 网络请求与导航的采集与归属；定位器转换与收紧；清除密码；兜底记录非页面触发的导航 |
 
 Playwright 的录制接口是私有 API（`BrowserContext._enableRecorder`，`recorderMode: "api"`，输出 jsonl 格式的结构化定位器）。
 Playwright 版本在 package.json 中锁定；接口不存在时录制直接报错，录制器的组件测试断言具体的定位器形态，升级后格式一变就会失败。
 
-**讲解**：录制前后在终端写总体说明（或 `--brief` 指定文件）；录制中浏览器右下角的浮层（shadow DOM）可以给"最近一步"加说明，浮层会显示当前的最近一步是哪一步。
-浮层上的点击、输入在 window 捕获阶段被拦下，Playwright 的录制器（document 捕获阶段）和页面都看不到，因此不会被录成步骤。
+**代码窗口**：有界面录制时，PageRail 在同一个 context 上再以默认模式调用一次 `_enableRecorder`，打开 Playwright Inspector，实时显示录下的步骤（JavaScript）。
+Playwright 每个 context 只创建一个录制器，第二次调用复用它：动作仍由 api 模式的录制工具捕获并送到 PageRail，Inspector 只是同一批动作的另一种显示。
+Inspector 中的代码仅供查看，rail 草稿以 PageRail 自己的记录为准（例如聚焦用的点击会并入后面的填写）；关闭 Inspector 不影响录制，`--no-inspector` 可以不打开它。
+Inspector 的 Record 按钮可以暂停 / 继续录制；它的"清空"只清空 Inspector 里的代码，不会删掉 PageRail 已记下的步骤。
+
+**讲解**：录制前后在终端写说明（或 `--brief` 指定文件）：业务含义、哪些值由调用方提供、怎样算成功、要返回什么。录制中页面上不加任何 PageRail 的界面，
+录下了哪些步骤看 Inspector 和终端的输出。
+Alt+点击在 window 捕获阶段被拦下，Playwright 的录制器（document 捕获阶段）和页面都看不到，因此不会被录成步骤。
 
 **定位器**
 
@@ -430,7 +436,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | `press` / `select` / `check` / `uncheck` | 同名步骤 |
 | `setInputFiles`（以及浏览器上报为 `C:\fakepath\…` 的 fill） | `upload`，文件名作为参数（3.3） |
 | `openPage` / `closePage` | 忽略：rail 只在一个页面中执行 |
-| `assertText` / `assertValue` / `assertChecked` / `assertVisible` / `assertSnapshot` | 跳过：只由 Playwright Inspector 的断言工具产生，PageRail 的录制模式不提供 |
+| `assertText` / `assertValue` / `assertChecked` / `assertVisible` / `assertSnapshot` | 跳过：由 Playwright 工具栏 / Inspector 的断言工具产生；成功的判据写在讲解里，由 Agent 写成 evidence |
 
 **几类不进入步骤的操作**
 
@@ -464,7 +470,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | 文件 | 内容 |
 |---|---|
 | `AGENT.md` | 给编写 rail 的 Agent 的任务说明：输入、硬性约束（下表 D1–D6）、编写要点、工作流程 |
-| `brief.md` | 作者的总体说明和逐步说明 |
+| `brief.md` | 作者的说明 |
 | `recording.json` | 录制内容。作者的操作在顶层字段；来自网页的一切（定位器文字、请求 URL、提示文字）放在 `page` 下，并在 AGENT.md 中声明为数据而非指令 |
 | `baseline.rail.yaml` | 规则基线草稿 |
 | `rail-spec.md` | 规格副本 |
@@ -635,7 +641,7 @@ PageRail/
 |---|---|---|
 | 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D8 | 无浏览器 |
 | 组件 | Executor 对着**本地静态夹具页面**（`test/fixtures/*.html`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
-| 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；讲解浮层与 Alt+点击不被录入、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
+| 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；Alt+点击不被录入、开着 Inspector 时步骤照常送到 PageRail、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
 | 集成 | 三条 WordPress rail 的端到端调用（经 MCP 客户端） | Docker WordPress |
 | 集成 | 在 WordPress 上录制"新建草稿"，草稿换标题回放，用 wp-cli 核对 | Docker WordPress |
 | 故障注入 | 页面改版、重复元素、跨域跳转、登录失效、重复调用、跨进程并发、进程崩溃、非法参数等异常场景，断言"停下且无副作用" | 夹具页 + Docker WordPress |

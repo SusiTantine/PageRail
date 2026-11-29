@@ -10,7 +10,7 @@ import type { Locator } from '../../src/spec/types.js';
 const O = 'http://localhost:8080';
 const pick = (locator: Locator, verified = true, unique = true) => ({ locator, verified, unique });
 const act = (kind: RecordedAction['kind'], extra: Partial<RecordedAction> = {}): RecordedAction => ({
-  kind, at: 1000, candidates: [], notes: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra,
+  kind, at: 1000, candidates: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra,
 });
 const recording = (actions: RecordedAction[], extra: Partial<Recording> = {}): Recording => ({
   allowedOrigins: [O], actions, blockedOrigins: [], violation: null, popups: 0, finalUrl: `${O}/`, skipped: [], ...extra,
@@ -279,11 +279,11 @@ describe('fromPlaywrightLocator (Playwright recorder "jsonl" locators)', () => {
 });
 
 describe('buildRail with Playwright-recorded actions', () => {
-  it('folds a focusing click into the fill / select that follows it, keeping its notes', () => {
+  it('folds a focusing click into the fill / select that follows it', () => {
     const tb = { role: 'textbox', name: 'Title' };
     const rec = recording([
       act('goto', { url: `${O}/f` }),
-      act('click', { pick: pick(tb), notes: ['标题'] }),
+      act('click', { pick: pick(tb) }),
       fill('Title', 'x', { pick: pick(tb) }),
       act('click', { pick: pick({ label: 'Sort' }) }),
       act('select', { pick: pick({ label: 'Sort' }), option: 'Oldest' }),
@@ -297,7 +297,6 @@ describe('buildRail with Playwright-recorded actions', () => {
       { dblclick: { text: 'Row' } },
       { press: tb, key: 'Tab' },
     ]);
-    expect(rec.actions[2]?.notes).toEqual(['标题']);
     expect(b.notes.join()).toContain('iframe');
   });
 });

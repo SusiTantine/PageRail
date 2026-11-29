@@ -143,7 +143,8 @@ npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 
 ```bash
 # 1. 录制：先在终端讲讲这个操作，再在浏览器里做一遍
-#    右下角浮层可以给刚做的那一步加说明；按住 Alt 点击元素可把它的文字加为输出字段
+#    旁边的 Playwright Inspector 窗口实时显示录下的步骤代码（--no-inspector 不打开）
+#    按住 Alt 点击元素可把它的文字加为输出字段
 npx tsx src/cli/index.ts record wp_my_draft --risk write --profile wp_admin --start /wp-admin/post-new.php
 
 # 2. 让你的 Agent 阅读 drafts/wp_my_draft/AGENT.md，编写 drafts/wp_my_draft/wp_my_draft.rail.yaml，

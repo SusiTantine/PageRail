@@ -4,7 +4,7 @@
  * A browser configured like the Executor (same viewport, domain lock, popup and dialog handling) with
  * Playwright's own recorder enabled on the context: it reports user actions with locators produced by
  * Playwright's generator. On top of that PageRail records what rails need as evidence (network requests,
- * navigations, status messages), the author's notes and output fields (inject.ts), and drops password values.
+ * navigations, status messages), output fields (inject.ts), and drops password values.
  *
  * Playwright's recorder is reached through `BrowserContext._enableRecorder`, the private API behind
  * `npx playwright codegen`. The Playwright version is pinned (package.json); test/component/recorder.test.ts
@@ -66,8 +66,6 @@ export interface RecordedAction {
   at: number;
   pick?: LocatorPick;
   candidates: CandidateInfo[];
-  /** What the author wrote about this step in the overlay. */
-  notes: string[];
   /** goto: absolute URL. */
   url?: string;
   /** goto: a navigation not caused by an action in the page (address bar, reload, script). */
@@ -112,6 +110,8 @@ export interface RecordOptions {
   locale?: string;
   headless?: boolean;
   channel?: string;
+  /** Also open Playwright Inspector to show the recorded steps as code. Default: when headed. */
+  inspector?: boolean;
   /** A navigation this long after the last user action counts as not caused by the page. Default 1500 ms. */
   autoGotoQuietMs?: number;
   log?: (line: string) => void;
@@ -127,8 +127,7 @@ export interface RecordingSession {
 
 // ------------------------------------------------------------------ page events (inject.ts)
 
-const EVENT_KINDS = new Set(['extract', 'status', 'note', 'gesture', 'password']);
-const MAX_NOTE = 2000;
+const EVENT_KINDS = new Set(['extract', 'status', 'gesture', 'password']);
 
 interface Candidate {
   loc: Locator;
@@ -185,7 +184,7 @@ export function parseEvent(raw: unknown): PageEvent | undefined {
   const ev: PageEvent = { t: o.t, seq: o.seq as number, cands };
   const hint = str(o.hint);
   if (hint !== undefined) ev.hint = hint;
-  const text = str(o.text, o.t === 'note' ? MAX_NOTE : 500);
+  const text = str(o.text, 500);
   if (text !== undefined) ev.text = text;
   return ev;
 }
@@ -245,11 +244,11 @@ export const PW_ACTION_HANDLING: Record<string, { handling: 'step' | 'ignored' |
   setInputFiles: { handling: 'step' },
   openPage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
   closePage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
-  assertText: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
-  assertValue: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
-  assertChecked: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
-  assertVisible: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
-  assertSnapshot: { handling: 'skipped', why: '录制器的断言工具（PageRail 的录制模式不提供）' },
+  assertText: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
+  assertValue: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
+  assertChecked: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
+  assertVisible: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
+  assertSnapshot: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
 };
 
 const baseName = (f: string) => f.replace(/^.*[\\/]/, '');
@@ -274,7 +273,8 @@ interface RecorderSink {
   signalAdded?(page: Page, data: unknown): void;
 }
 type RecorderContext = BrowserContext & {
-  _enableRecorder?(params: Record<string, unknown>, sink: RecorderSink): Promise<void>;
+  /** Without a sink, the one already set is kept. */
+  _enableRecorder?(params: Record<string, unknown>, sink?: RecorderSink): Promise<void>;
 };
 
 export function describeAction(a: RecordedAction): string {
@@ -311,7 +311,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   if (!base) throw new Error('allowedOrigins is empty');
   const startUrl = new URL(opts.start, base).href;
 
-  const browser: Browser = await chromium.launch({ headless: opts.headless ?? false, ...(opts.channel ? { channel: opts.channel } : {}) });
+  const browser: Browser = await chromium.launch({
+    headless: opts.headless ?? false,
+    // top-left: Playwright Inspector opens at the right of the screen (its position is fixed by Playwright)
+    args: ['--window-position=0,0'],
+    ...(opts.channel ? { channel: opts.channel } : {}),
+  });
   const context = (await browser.newContext({
     ...(opts.storageStatePath ? { storageState: opts.storageStatePath } : {}),
     serviceWorkers: 'block',
@@ -346,13 +351,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const lock = await installDomainLock(context, opts.allowedOrigins, () => page);
   const steps = () => rec.actions.filter((a) => a.kind !== 'extract');
   const stepNo = (a: RecordedAction) => (a.kind === 'extract' ? '·' : steps().indexOf(a) + 1);
-  const setLast = (p: Page, text: string) =>
-    void p.evaluate((t) => (globalThis as unknown as { __pagerailRec?: { setLast?: (s: string) => void } }).__pagerailRec?.setLast?.(t), text).catch(() => {});
-  const announce = (a: RecordedAction) => {
-    const text = `${stepNo(a)} ${describeAction(a)}`;
-    log(`  + ${text}`);
-    if (page && a.kind !== 'extract') setLast(page, text);
-  };
+  const announce = (a: RecordedAction) => log(`  + ${stepNo(a)} ${describeAction(a)}`);
 
   /** A new action; its time is the gesture that caused it, so requests it triggered are attributed to it. */
   const newAction = (kind: ActionKind, extra: Partial<RecordedAction> = {}): RecordedAction => {
@@ -361,7 +360,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     const at = lastGesture > prev && now - lastGesture < 3000 ? lastGesture : now;
     lastGesture = 0;
     lastActivity = now;
-    const a: RecordedAction = { kind, at: Math.max(at, prev), candidates: [], notes: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra };
+    const a: RecordedAction = { kind, at: Math.max(at, prev), candidates: [], responses: [], urls: [], statuses: [], dialogs: [], ...extra };
     rec.actions.push(a);
     return a;
   };
@@ -450,6 +449,9 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         }
         // already recorded from the network side (see the request listener)
         if (lastAutoGoto && lastAutoGoto.url === entry.url && Date.now() - lastAutoGoto.at < 5000) return;
+        // Inspector's "clear" re-reports the page as it is, with no navigation happening
+        const lastNav = navs.at(-1);
+        if (lastNav && lastNav.url === entry.url && p.url() === entry.url && Date.now() - lastNav.at > 1500) return;
         const a = newAction('goto', { url: entry.url ?? '', auto: true });
         announce(a);
         return;
@@ -551,6 +553,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     actionAdded: (p, _data, code) => onPwAction(p, code, false),
     actionUpdated: (p, _data, code) => onPwAction(p, code, true),
   });
+  // Playwright Inspector as the code view: a second call reuses the same recorder (Recorder.forContext),
+  // so actions still reach the sink above and are still captured by the "api" recording tool; the
+  // Inspector only shows them as code. Closing its window does not stop the recording.
+  if (opts.inspector ?? !(opts.headless ?? false)) {
+    await context._enableRecorder({ mode: 'recording', language: 'javascript' });
+  }
 
   await context.exposeBinding(RECORDER_BINDING, (source, raw: unknown) => {
     if (!page || source.frame !== page.mainFrame()) return;
@@ -566,14 +574,6 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       case 'password':
         lastPassword = now;
         return;
-      case 'note': {
-        const owner = steps().at(-1);
-        if (owner && ev.text) {
-          owner.notes.push(ev.text);
-          log(`    说明 → 第 ${stepNo(owner)} 步：${ev.text}`);
-        }
-        return;
-      }
       case 'status':
         chain = chain.then(async () => {
           const pick = await pickRegistered(p, ev.seq, ev.cands);
@@ -581,7 +581,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         });
         return;
       case 'extract': {
-        const a: RecordedAction = { kind: 'extract', at: now, candidates: [], notes: [], responses: [], urls: [], statuses: [], dialogs: [], hint: ev.hint ?? '' };
+        const a: RecordedAction = { kind: 'extract', at: now, candidates: [], responses: [], urls: [], statuses: [], dialogs: [], hint: ev.hint ?? '' };
         rec.actions.push(a);
         chain = chain.then(async () => {
           const pick = await pickRegistered(p, ev.seq, ev.cands);
@@ -636,16 +636,9 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (item.type === 'prompt' && e.result) item.promptText = e.userInput ?? '';
     log(`    你选择了：${CHOICE[item.action]}${item.promptText !== undefined ? `（输入了 ${[...item.promptText].length} 个字符）` : ''}`);
   });
-  // every new document gets a fresh overlay: tell it which step a note would be attached to
-  const refreshOverlay = () => {
-    const a = steps().at(-1);
-    if (a) setLast(main, `${stepNo(a)} ${describeAction(a)}`);
-  };
   main.on('domcontentloaded', () => {
     docNo++;
-    refreshOverlay();
   });
-  main.on('load', refreshOverlay);
   main.on('framenavigated', (f) => {
     if (f !== main.mainFrame()) return;
     rec.finalUrl = f.url();

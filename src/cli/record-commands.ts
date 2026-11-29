@@ -84,10 +84,11 @@ export function registerRecordCommands(program: Command): void {
     .option('--literal', 'baseline draft: keep typed values as literals instead of parameters')
     .option('--force', 'overwrite an existing bundle')
     .option('--channel <channel>', 'browser channel, e.g. msedge')
+    .option('--no-inspector', 'do not open Playwright Inspector (the window showing the recorded steps as code)')
     .description('record the operation once and explain it; writes an authoring bundle for your agent to turn into a rail')
     .action(async (name: string, opts: {
       risk: string; profile?: string; origin?: string; allowOrigin: string[]; start: string; brief?: string;
-      drafts: string; literal?: boolean; force?: boolean; channel?: string;
+      drafts: string; literal?: boolean; force?: boolean; channel?: string; inspector: boolean;
     }) => {
       if (!/^[a-z][a-z0-9_]{2,63}$/.test(name)) throw new Error('rail 名须匹配 ^[a-z][a-z0-9_]{2,63}$');
       if (!(RISKS as readonly string[]).includes(opts.risk)) throw new Error('--risk 须为 read、write 或 destructive');
@@ -123,7 +124,9 @@ export function registerRecordCommands(program: Command): void {
       }
 
       console.log('\n录制中：请在打开的浏览器窗口里把操作完整做一遍。');
-      console.log('  - 右下角的浮层可以给刚做的那一步加说明');
+      if (opts.inspector) {
+        console.log('  - 另一个窗口是 Playwright Inspector，实时显示录下的步骤代码（仅供查看；以 PageRail 记录为准，关掉它不影响录制）');
+      }
       console.log('  - 按住 Alt 点击元素：把它的文字加为输出字段（不会触发点击）');
       console.log('  - 页面弹出的对话框（确认框、离开提示等）由你自己选择，PageRail 会记下你的选择');
       console.log('  - 完成后关闭浏览器窗口，或在这里按 Ctrl+C');
@@ -133,6 +136,7 @@ export function registerRecordCommands(program: Command): void {
         ...(statePath ? { storageStatePath: statePath } : {}),
         ...(profile?.locale ? { locale: profile.locale } : {}),
         ...(opts.channel ? { channel: opts.channel } : {}),
+        inspector: opts.inspector,
         log: (l) => console.log(l),
       });
       await new Promise<void>((res) => {
@@ -156,8 +160,7 @@ export function registerRecordCommands(program: Command): void {
         tryCmd: `${cli} draft try ${name}${opts.drafts !== 'drafts' ? ` --drafts ${opts.drafts}` : ''}`,
       });
       const steps = recording.actions.filter((a) => a.kind !== 'extract').length;
-      const notes = recording.actions.reduce((n, a) => n + a.notes.length, 0);
-      console.log(`\n已生成录制包 ${dir}（${steps} 个操作，${notes} 条逐步说明${brief.trim() ? '，有总体说明' : '，没有总体说明'}）`);
+      console.log(`\n已生成录制包 ${dir}（${steps} 个操作，${brief.trim() ? '有说明' : '没有说明'}）`);
       console.log('下一步：');
       console.log(`  1. 让你的 Agent 阅读 ${join(dir, 'AGENT.md')}，按要求编写 ${join(dir, `${name}.rail.yaml`)}`);
       console.log(`  2. Agent 用 ${cli} draft check ${name} 检查并修改，直到没有 error`);
@@ -327,7 +330,6 @@ export function registerRecordCommands(program: Command): void {
         const a = idx === null || idx === undefined ? undefined : actions[idx];
         const what = a ? `录制操作 ${idx! + 1}（${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}）` : '（检查步骤，不操作页面）';
         console.log(show(`  ${i + 1}. ${k}${step.commit ? ' [commit]' : ''} ← ${what}`));
-        for (const n of a?.notes ?? []) console.log(show(`       作者说明：${n}`));
       });
       const warnings = c.diagnostics.filter((d) => d.level === 'warning');
       if (warnings.length) {

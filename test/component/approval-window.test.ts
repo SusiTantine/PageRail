@@ -1,14 +1,16 @@
 /**
- * Approval windows (src/gateway/approval-window.ts) with a real browser: a call that needs approval opens
- * a window; only a real click there approves or denies it, exactly as `pagerail approve` / `deny` would.
+ * Batch approval review (`pagerail review`, src/gateway/approval-window.ts) with a real browser: calls
+ * that need approval are only recorded; after the batch one window lists them all; the person decides per
+ * operation, and only their clicks count.
  */
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult } from '../../src/executor/executor.js';
-import { ApprovalWindows } from '../../src/gateway/approval-window.js';
+import { reviewApprovals } from '../../src/gateway/approval-window.js';
 import { Gateway, type RailExecutor } from '../../src/gateway/gateway.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { openDb } from '../../src/store/db.js';
@@ -32,7 +34,7 @@ function mkRail(name: string, risk: 'write' | 'destructive', extra: Record<strin
 const RAILS = new Map(
   [
     mkRail('demo_create', 'write', { idempotency: { key: ['{{title}}'], window: '10m' } }),
-    mkRail('demo_short', 'write', { idempotency: { key: ['{{title}}'], window: '1s' } }),
+    mkRail('demo_short', 'write', { idempotency: { key: ['{{title}}'], window: '4s' } }),
     mkRail('demo_delete', 'destructive'),
   ].map((r) => [r.doc.name, r]),
 );
@@ -46,105 +48,129 @@ class FakeExecutor implements RailExecutor {
   }
 }
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-  for (const c of cleanups.splice(0).reverse()) await c();
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const c of cleanups.splice(0)) c();
 });
+
+type Doc = { document: { querySelector(s: string): { click(): void } } };
 
 function setup() {
   const store = new Store(openDb(join(mkdtempSync(join(tmpdir(), 'pagerail-aw-')), 'state.db')), 'proc-A', { leaseMs: 15_000 });
-  const pages: Array<{ id: string; page: Page }> = [];
-  const windows = new ApprovalWindows(store, { headless: true, lingerMs: 0, onPage: (id, page) => pages.push({ id, page }) });
   const exec = new FakeExecutor();
-  const gw = new Gateway(RAILS, store, exec, () => undefined, null, { pollMs: 10, queueWaitMs: 1_000, onApprovalPending: (id) => windows.show(id) });
-  cleanups.push(() => gw.close(), () => windows.close());
+  const gw = new Gateway(RAILS, store, exec, () => undefined, null, { pollMs: 10, queueWaitMs: 1_000, approvalReview: true });
+  cleanups.push(() => gw.close());
   const call = (rail: string, params: Record<string, unknown>) => gw.call({ rail, params, origin: 'mcp' });
-  const page = async (n = 0) => {
-    for (let i = 0; i < 100 && !pages[n]; i++) await new Promise((r) => setTimeout(r, 50));
-    const p = pages[n]?.page;
-    if (!p) throw new Error('no approval window');
-    await p.locator('#approve:not([disabled])').waitFor(); // enabled only once everything is shown
-    return p;
+  /** Start a review round; `page()` resolves with its window once the list is shown. */
+  const review = () => {
+    let resolvePage!: (p: Page) => void;
+    const opened = new Promise<Page>((res) => (resolvePage = res));
+    const result = reviewApprovals(store, { headless: true, lingerMs: 0, onPage: resolvePage });
+    const page = async () => {
+      const p = await opened;
+      await p.locator('[data-item]').first().waitFor();
+      return p;
+    };
+    return { result, page };
   };
-  return { store, windows, exec, call, page, pages };
+  const item = (p: Page, id: string) => p.locator(`[data-item="${id}"]`);
+  const choose = (p: Page, id: string, label: '同意' | '拒绝' | '暂不处理') => item(p, id).getByRole('button', { name: label, exact: true }).click();
+  return { store, exec, call, review, item, choose };
 }
 
-type Doc = { document: { getElementById(id: string): { click(): void } } };
+describe('batch approval review', () => {
+  it('collects approvals during the batch, then the person decides each one in a single window', async () => {
+    const { store, exec, call, review, item, choose } = setup();
+    expect(await reviewApprovals(store, { headless: true })).toEqual({ outcome: 'none', items: [] }); // nothing pending: no window
 
-describe('approval windows', () => {
-  it('shows a collision with the live conflict; only a real click approves it, waiving exactly what was shown', async () => {
-    const { store, windows, exec, call, page, pages } = setup();
+    // the batch: one duplicate, two destructive calls; nothing is executed
     const first = await call('demo_create', { title: 'dup', token: 'secret-1' });
-    expect(first.ok).toBe(true);
-    const pending = await call('demo_create', { title: 'dup', token: 'secret-1' });
-    const id = pending.approval?.id as string;
-    expect(pending.error?.code).toBe('COLLISION_PENDING');
+    const dup = (await call('demo_create', { title: 'dup', token: 'secret-1' })).approval?.id as string;
+    const delA = (await call('demo_delete', { title: 'a' })).approval?.id as string;
+    const delB = (await call('demo_delete', { title: 'b' })).approval?.id as string;
+    expect(exec.runs).toBe(1);
 
-    const p = await page();
-    expect(await p.locator('#rail').textContent()).toBe('demo_create');
-    expect(await p.locator('#params').textContent()).toContain('dup');
+    // end of the batch: the agent runs `pagerail review`
+    const round = review();
+    const p = await round.page();
+    expect(await p.locator('#summary').textContent()).toBe('共 3 项待审批：重复操作 1 项，破坏性操作 2 项');
+    expect(await p.locator('[data-item]').count()).toBe(3);
     expect(await p.locator('body').textContent()).not.toContain('secret-1'); // sensitive parameter redacted
-    expect(await p.locator('#conflicts').textContent()).toContain('已成功');
-    expect(await p.locator('#conflicts').textContent()).toContain('"post_id":42');
+    expect(await item(p, dup).textContent()).toContain('已成功');
+    expect(await item(p, dup).textContent()).toContain('"post_id":42');
 
-    // the agent calls again while the window is open: the same window, not a second one
-    await call('demo_create', { title: 'dup', token: 'secret-1' });
-    expect(pages.map((x) => x.id)).toEqual([id]);
-
-    // a click made by a script is not the person's
-    await p.evaluate(() => (globalThis as unknown as Doc).document.getElementById('approve').click());
+    // a script can neither choose nor submit
+    await p.evaluate((id) => {
+      const d = (globalThis as unknown as Doc).document;
+      d.querySelector(`[data-item="${id}"] .choices .approve`).click();
+      d.querySelector('#submit').click();
+    }, delA);
     await p.waitForTimeout(500);
-    expect(store.getApproval(id)?.status).toBe('pending');
+    expect(store.getApproval(delA)?.status).toBe('pending');
 
-    await p.locator('#approve').click();
-    await windows.idle();
-    const a = store.getApproval(id);
-    expect(a?.status).toBe('approved');
-    expect(JSON.parse(a?.waived_call_ids ?? '[]')).toEqual([first.call_id]);
-    expect((await call('demo_create', { title: 'dup', token: 'secret-1', _approval_id: id })).status).toBe('SUCCEEDED');
+    // the person: approve the duplicate and A, deny B... then changes their mind on A
+    await choose(p, dup, '同意');
+    await choose(p, delA, '同意');
+    await choose(p, delB, '拒绝');
+    await choose(p, delA, '暂不处理');
+    await p.locator('#submit').click();
+    const r = await round.result; // the round ends with the submit
+    expect(r.outcome).toBe('submitted');
+    expect(Object.fromEntries(r.items.map((i) => [i.approval_id, i.status]))).toEqual({ [dup]: 'approved', [delA]: 'pending', [delB]: 'denied' });
+    expect(r.items.find((i) => i.approval_id === dup)?.params).toEqual({ title: 'dup', token: '***' });
+    expect(JSON.parse(store.getApproval(dup)?.waived_call_ids ?? '[]')).toEqual([first.call_id]);
+    expect(p.isClosed()).toBe(true);
+
+    // the agent retries what was approved; the denied one is refused; A keeps waiting
+    expect((await call('demo_create', { title: 'dup', token: 'secret-1', _approval_id: dup })).status).toBe('SUCCEEDED');
+    expect((await call('demo_delete', { title: 'b' })).error?.code).toBe('APPROVAL_DENIED');
+    expect((await call('demo_delete', { title: 'a', _approval_id: delA })).status).toBe('PENDING_APPROVAL');
     expect(exec.runs).toBe(2);
+
+    // the next round shows only what is still pending
+    const next = review();
+    const p2 = await next.page();
+    expect(await p2.locator('[data-item]').count()).toBe(1);
+    await choose(p2, delA, '同意');
+    await p2.locator('#submit').click();
+    expect((await next.result).items).toEqual([expect.objectContaining({ approval_id: delA, status: 'approved' })]);
   });
 
-  it('a denied destructive call is refused afterwards, without running', async () => {
-    const { store, windows, exec, call, page } = setup();
-    const pending = await call('demo_delete', { title: 'x' });
-    const id = pending.approval?.id as string;
-    const p = await page();
-    expect(await p.locator('#reasons').textContent()).toContain('破坏性操作');
-    await p.locator('#deny').click();
-    await windows.idle();
-    expect(store.getApproval(id)?.status).toBe('denied');
-    expect((await call('demo_delete', { title: 'x' })).error?.code).toBe('APPROVAL_DENIED');
-    expect(exec.runs).toBe(0);
-  });
-
-  it('asks again when the conflicts changed while the window was open', async () => {
-    const { store, windows, call, page } = setup();
+  it('asks again, in the same window, when the conflicts changed while the person was reviewing', async () => {
+    const { store, call, review, choose } = setup();
     await call('demo_short', { title: 'q' });
-    const pending = await call('demo_short', { title: 'q' }); // collides within the 1 s window
-    const id = pending.approval?.id as string;
-    const p = await page();
-    expect(await p.locator('#conflicts').textContent()).toContain('已成功');
-    await p.waitForTimeout(1200); // the earlier call no longer collides
-    await p.locator('#approve').click();
-    await p.locator('#notice').filter({ hasText: '有了变化' }).waitFor();
+    const id = (await call('demo_short', { title: 'q' })).approval?.id as string; // collides within the 4 s window
+    const round = review();
+    const p = await round.page();
+    expect(await p.locator(`[data-item="${id}"]`).textContent()).toContain('已成功');
+    // wait until the earlier call no longer collides
+    const a = store.getApproval(id)!;
+    for (let i = 0; i < 100 && store.liveConflicts(a, Date.now()).length; i++) await p.waitForTimeout(100);
+    await choose(p, id, '同意');
+    await p.locator('#submit').click();
+    await p.locator(`[data-item="${id}"] .notice`).filter({ hasText: '有了变化' }).waitFor();
     expect(store.getApproval(id)?.status).toBe('pending');
-    expect(await p.locator('#conflicts').textContent()).toContain('当前已没有冲突的调用');
-    await p.locator('#approve').click();
-    await windows.idle();
+    expect(await p.locator(`[data-item="${id}"]`).textContent()).toContain('当前已没有冲突的调用');
+    await choose(p, id, '同意');
+    await p.locator('#submit').click();
+    expect((await round.result).items).toEqual([expect.objectContaining({ approval_id: id, status: 'approved' })]);
     expect(store.getApproval(id)).toMatchObject({ status: 'approved', waived_call_ids: '[]' });
   });
 
-  it('closing the window leaves the approval pending; a retry opens it again', async () => {
-    const { store, windows, call, page, pages } = setup();
-    const pending = await call('demo_delete', { title: 'z' });
-    const id = pending.approval?.id as string;
-    await (await page()).close();
-    await windows.idle();
+  it('closing the window decides nothing', async () => {
+    const { store, call, review } = setup();
+    const id = (await call('demo_delete', { title: 'z' })).approval?.id as string;
+    const round = review();
+    await (await round.page()).close();
+    expect(await round.result).toMatchObject({ outcome: 'closed', items: [{ approval_id: id, status: 'pending' }] });
     expect(store.getApproval(id)?.status).toBe('pending');
-    const again = await call('demo_delete', { title: 'z', _approval_id: id });
-    expect(again.status).toBe('PENDING_APPROVAL');
-    await page(1);
-    expect(pages.map((x) => x.id)).toEqual([id, id]);
+  });
+
+  it('the command prints JSON and opens nothing when no approval is pending', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pagerail-home-'));
+    const out = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'review'], {
+      env: { ...process.env, PAGERAIL_HOME: home }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    expect(JSON.parse(out.trim().split('\n').at(-1) ?? '')).toEqual({ outcome: 'none', items: [], message: '目前没有待审批的操作。' });
   });
 });

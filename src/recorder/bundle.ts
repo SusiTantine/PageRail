@@ -134,9 +134,9 @@ export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: s
 4. （可选）按上面"试跑"的要求征得作者同意后试跑，根据结果修改。
 5. 启用：先在对话里向作者说明这个 rail 做什么、风险等级、参数、哪些步骤会改动数据、试跑结果（没试跑或试跑后又改过要明说），以及 NOTES.md 里需要作者知道的取舍；
    **作者明确同意后**运行 \`${acceptCmd}\`。它会重新做全部检查，通过后把 rail 写入 \`rails/\`，stdout 最后一行是 JSON（\`status\` 为 \`accepted\` / \`check_failed\` / \`exists\`）。
-   启用后要重启 PageRail 的 MCP 服务（或在 Agent 中重新连接它），新的 rail 才会出现在工具列表里。
+   运行中的 PageRail MCP 服务会自动加载新的 rail，工具列表随之更新。
 
-不要直接写入 \`rails/\` 目录：启用只通过 accept 完成。之后的实际调用中，破坏性操作和重复操作会在作者电脑上弹出确认窗口，由作者批准或拒绝；你不能替作者批准。
+不要直接写入 \`rails/\` 目录：启用只通过 accept 完成（之后的修改、删除用 \`pagerail rail put\` / \`rail rm\`，同样要先得到作者明确许可）。之后的实际调用中，破坏性操作和重复操作会先记为待审批：继续处理其余操作，一批做完后运行 pagerail review，由作者在弹出的窗口里逐条决定；你不能替作者批准。
 `;
 }
 

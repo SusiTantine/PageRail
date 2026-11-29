@@ -127,26 +127,36 @@ describe('collisions and approvals', () => {
     expect(code(replay)).toBe('APPROVAL_INVALID'); // single use
   });
 
-  it('asks for the approval window each time a call waits for the user, and a retry before the decision keeps waiting', async () => {
-    const shown: string[] = [];
-    const { call, approve } = setup({ onApprovalPending: (id) => shown.push(id) });
+  it('with batch review, a call needing approval is recorded and the agent carries on; a retry before the decision keeps waiting', async () => {
+    const { call, approve, exec } = setup({ approvalReview: true });
     const pending = await call('demo_delete', { title: 'x' });
     expect(code(pending)).toBe('APPROVAL_REQUIRED');
     const id = pending.approval?.id as string;
-    expect(shown).toEqual([id]);
-    expect(pending.error?.message).toContain('弹出确认窗口');
+    expect(pending.error?.message).toContain('先继续处理这一批里的其余操作');
+    expect(pending.error?.message).toContain('pagerail review');
     expect(pending.error?.message).not.toContain('pagerail approve');
 
-    // the agent retries before the user clicked: still pending, window shown again, nothing executed
+    // the agent retries before the user decided: still pending, nothing executed
     const early = await call('demo_delete', { title: 'x', _approval_id: id });
     expect(early).toMatchObject({ status: 'PENDING_APPROVAL', side_effect: 'none', approval: { id } });
-    expect(early.error?.message).toContain('还没有批准');
-    expect(shown).toEqual([id, id]);
+    expect(early.error?.message).toContain('还没有处理');
+    expect(early.error?.message).toContain('pagerail review');
     // a pending approval id with other parameters is still invalid
     expect(code(await call('demo_delete', { title: 'y', _approval_id: id }))).toBe('APPROVAL_INVALID');
+    expect(exec.runs).toEqual([]);
 
     approve(id);
     expect((await call('demo_delete', { title: 'x', _approval_id: id })).status).toBe('SUCCEEDED');
+  });
+
+  it('pending approvals last long enough for a batch, approved ones an hour', async () => {
+    const { call, store } = setup();
+    const t0 = Date.now();
+    const pending = await call('demo_delete', { title: 'ttl' });
+    const a = store.getApproval(pending.approval?.id as string);
+    expect((a?.expires_at ?? 0) - t0).toBeGreaterThanOrEqual(4 * 3_600_000 - 5_000);
+    expect(store.approve(a?.id as string, [], t0)).toBe(true);
+    expect(store.getApproval(a?.id as string)?.expires_at).toBe(t0 + 3_600_000);
   });
 
   it('without an approval window, the user is told to approve in a terminal', async () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** PageRail CLI (architecture.md 4.5). */
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -8,10 +8,12 @@ import { Command } from 'commander';
 import { chromium } from 'playwright';
 import { stringify } from 'yaml';
 import { displayJson } from '../display.js';
+import { reviewApprovals } from '../gateway/approval-window.js';
 import { normalizeApprovalId } from '../gateway/ids.js';
 import { createMcpServer } from '../mcp/server.js';
 import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
+import { putRail, removeRail } from '../rails-admin.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
 import { registerRecordCommands } from './record-commands.js';
@@ -61,14 +63,14 @@ function coerceParams(rail: CompiledRail | undefined, pairs: string[]): Record<s
 
 interface BrowserOpts {
   rails: string;
-  headed?: boolean;
+  headless?: boolean;
   channel?: string;
   trace: boolean;
 }
 const browserOptions = (c: Command) =>
   c
     .option('--rails <dir>', 'rails directory', 'rails')
-    .option('--headed', 'show the browser window')
+    .option('--headless', 'run without a visible browser window (by default the run is visible)')
     .option('--channel <channel>', 'browser channel, e.g. msedge')
     .option('--no-trace', 'do not save a trace on failure');
 
@@ -80,7 +82,7 @@ browserOptions(
 )
   .description('call a rail once through the gateway (same policy as MCP calls)')
   .action(async (name: string, opts: BrowserOpts & { param: string[] }) => {
-    const rt = createRuntime({ railsDir: opts.rails, trace: opts.trace, ...(opts.headed ? { headed: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}) });
+    const rt = createRuntime({ railsDir: opts.rails, trace: opts.trace, ...(opts.headless ? { headless: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}) });
     try {
       const failed = rt.failures.find((f) => f.file?.includes(name));
       if (failed) {
@@ -104,8 +106,8 @@ browserOptions(program.command('mcp'))
     // stdout carries JSON-RPC: every diagnostic goes to stderr
     const log = (m: string) => process.stderr.write(`[pagerail] ${m}\n`);
     const rt = createRuntime({
-      railsDir: opts.rails, trace: opts.trace, approvalWindows: true, log,
-      ...(opts.headed ? { headed: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}),
+      railsDir: opts.rails, trace: opts.trace,
+      ...(opts.headless ? { headless: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}),
     });
     if (rt.failures.length) {
       for (const f of rt.failures) log(f.message);
@@ -116,10 +118,26 @@ browserOptions(program.command('mcp'))
     }
     for (const r of rt.rails) for (const w of r.warnings) log(`${r.doc.name}: ${formatDiagnostic(w).trim()}`);
     const server = createMcpServer(rt.gateway, rt.rails, log);
+    // hot reload: follow the rails directory; a set with any invalid rail is never swapped in
+    const stopWatching = rt.watch((r) => {
+      if (!r.ok) {
+        for (const f of r.failures) log(f.message);
+        log(`rails changed but some do not compile: still serving the previous ${rt.rails.length} rail(s)`);
+        return;
+      }
+      if (!r.added.length && !r.changed.length && !r.removed.length) return;
+      for (const rail of r.rails) if ([...r.added, ...r.changed].includes(rail.doc.name)) {
+        for (const w of rail.warnings) log(`${rail.doc.name}: ${formatDiagnostic(w).trim()}`);
+      }
+      log(`reloaded rails: added [${r.added.join(', ')}] changed [${r.changed.join(', ')}] removed [${r.removed.join(', ')}]`
+        + (r.expiredApprovals ? `; ${r.expiredApprovals} approval(s) of changed/removed rails expired` : ''));
+      void server.setRails(r.rails);
+    });
     let closing = false;
     const shutdown = async () => {
       if (closing) return;
       closing = true;
+      stopWatching();
       await server.close().catch(() => {});
       await rt.close();
     };
@@ -157,6 +175,32 @@ program
       console.log(`          参数 ${displayJson(JSON.parse(a.params_preview))}`);
     }
     store.db.close();
+  });
+
+program
+  .command('review')
+  .option('--channel <channel>', 'browser channel, e.g. msedge')
+  .description('open the review window with every pending approval; the user decides each one, then the result is printed as JSON')
+  .action(async (opts: { channel?: string }) => {
+    // Run by the agent after a batch (outside MCP: no request timeout). It waits until the user submits
+    // or closes the window; it cannot approve anything by itself.
+    const store = openStore();
+    try {
+      const pending = store.listPending(Date.now()).length;
+      if (pending) process.stderr.write(`已打开审批窗口（${pending} 项待审批），等待用户逐条处理并提交……\n`);
+      const r = await reviewApprovals(store, {
+        ...(opts.channel ? { channel: opts.channel } : {}),
+        log: (l) => process.stderr.write(`${l}\n`),
+      });
+      const count = (s: string) => r.items.filter((i) => i.status === s).length;
+      const message =
+        r.outcome === 'none' ? '目前没有待审批的操作。'
+          : `${r.outcome === 'submitted' ? '用户已提交' : '用户关闭了窗口，没有提交'}：同意 ${count('approved')} 项，拒绝 ${count('denied')} 项，`
+            + `未处理 ${count('pending')} 项。approved 的操作带 _approval_id 用原参数重试；denied 的不要重试；pending 的仍在等待，可以稍后再运行 pagerail review。`;
+      console.log(JSON.stringify({ ...r, message }));
+    } finally {
+      store.db.close();
+    }
   });
 
 program
@@ -202,7 +246,7 @@ program
         return;
       }
       if (!store.approve(a.id, live, now2)) return void (console.error('批准失败：审批已不是待审批状态。'), (process.exitCode = 1));
-      console.log(`已批准，15 分钟内有效。请让 Agent 带上 _approval_id=${a.id} 重试同一操作。`);
+      console.log(`已批准，1 小时内有效。请让 Agent 带上 _approval_id=${a.id} 重试同一操作。`);
     } finally {
       store.db.close();
     }
@@ -219,6 +263,63 @@ program
     console.log(ok ? `已拒绝 ${id}。10 分钟内相同操作会被直接拒绝。` : '找不到待审批的这条记录。');
     process.exitCode = ok ? 0 : 1;
     store.db.close();
+  });
+
+// ---------------------------------------------------------------- rails
+// Adding, changing and removing rails. The author's agent may run these after the author explicitly
+// agreed in the chat (skills/pagerail/SKILL.md); a running MCP server reloads the rails by itself.
+const rail = program.command('rail').description('list, add / replace and remove rails (a running MCP server reloads them)');
+
+rail
+  .command('ls')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .description('list the rails as JSON')
+  .action((opts: { rails: string }) => {
+    const { rails, failures } = existsSync(opts.rails) ? compileRailDir(opts.rails, { profiles: loadAllProfiles() }) : { rails: [], failures: [] };
+    console.log(JSON.stringify({
+      rails: rails.map((r) => ({
+        name: r.doc.name,
+        description: r.doc.description,
+        risk: r.doc.risk,
+        params: r.doc.params.properties,
+        required: r.doc.params.required ?? [],
+        ...(r.doc.auth_profile ? { auth_profile: r.doc.auth_profile } : {}),
+        file: r.file,
+      })),
+      invalid: failures.map((f) => ({ file: f.file, errors: f.diagnostics.filter((d) => d.level === 'error').map((d) => formatDiagnostic(d).trim()) })),
+    }));
+  });
+
+rail
+  .command('put')
+  .argument('<file>', 'rail YAML to add, or to replace the rail with the same name')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .description('add or replace a rail after compiling and checking it; the previous version is kept in the history')
+  .action((file: string, opts: { rails: string }) => {
+    const store = openStore();
+    try {
+      const r = putRail(opts.rails, readFileSync(file, 'utf8'), store);
+      console.log(JSON.stringify(r));
+      process.exitCode = r.status === 'invalid' ? 1 : 0;
+    } finally {
+      store.db.close();
+    }
+  });
+
+rail
+  .command('rm')
+  .argument('<name>', 'rail name')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .description('remove a rail; its file is kept in the history')
+  .action((name: string, opts: { rails: string }) => {
+    const store = openStore();
+    try {
+      const r = removeRail(opts.rails, name, store);
+      console.log(JSON.stringify(r));
+      process.exitCode = r.status === 'removed' ? 0 : 1;
+    } finally {
+      store.db.close();
+    }
   });
 
 // ---------------------------------------------------------------- login

@@ -17,4 +17,6 @@ export const paths = {
   draftRecord: (name: string) => join(pagerailHome(), 'drafts', name),
   /** The only directory `upload` steps may take files from. */
   uploadDir: () => process.env.PAGERAIL_UPLOAD_DIR ?? join(pagerailHome(), 'uploads'),
+  /** Previous versions of rails replaced or removed with `pagerail rail put` / `rm`. */
+  railHistoryDir: () => join(pagerailHome(), 'rail-history'),
 };

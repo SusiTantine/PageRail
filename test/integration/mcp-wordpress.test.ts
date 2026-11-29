@@ -71,7 +71,7 @@ describe.skipIf(!enabled)('MCP over stdio + WordPress', () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [resolve('node_modules/tsx/dist/cli.mjs'), resolve('src/cli/index.ts'), 'mcp', '--rails', demoRailsDir(), '--no-trace'],
+        args: [resolve('node_modules/tsx/dist/cli.mjs'), resolve('src/cli/index.ts'), 'mcp', '--rails', demoRailsDir(), '--no-trace', '--headless'],
         env: { ...env, PAGERAIL_HOME: home },
         stderr: 'ignore',
       }),

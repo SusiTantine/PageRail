@@ -24,6 +24,8 @@ import { type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, ru
 import { formatDiagnostic } from '../spec/compile.js';
 import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, actionOf } from '../spec/types.js';
+import { putRail } from '../rails-admin.js';
+import { openStore } from '../runtime.js';
 
 const RISKS = ['read', 'write', 'destructive'] as const;
 const collect = (v: string, prev: string[]) => [...prev, v];
@@ -356,14 +358,24 @@ export function registerRecordCommands(program: Command): void {
       }
       const trial = loadTrialResult(name);
       const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
-      const enable = () => {
-        mkdirSync(opts.rails, { recursive: true });
-        writeFileSync(out, c.source as string);
-        say(`已启用：${out}。重启 PageRail 的 MCP 服务（或在 Agent 中重新连接它）后，Agent 就能调用这个 rail；`
-          + '调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
+      const enable = (): boolean => {
+        const store = openStore();
+        try {
+          const r = putRail(opts.rails, c.source as string, store);
+          if (r.status === 'invalid') {
+            say(`不能启用：${r.errors.join('；')}`);
+            finish('check_failed', { errors: r.errors.length }, 1);
+            return false;
+          }
+          say(`已启用：${r.file}${r.backup ? `（旧版本已备份到 ${r.backup}）` : ''}。正在运行的 PageRail MCP 服务会自动加载它，`
+            + 'Agent 的工具列表随之更新；调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
+          return true;
+        } finally {
+          store.db.close();
+        }
       };
       if (!tty) {
-        enable();
+        if (!enable()) return;
         return finish('accepted', {
           file: out,
           risk: c.rail.doc.risk,

@@ -1,12 +1,12 @@
 /** Wires compiled rails, the store, the executor and the gateway for one process. */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { type FSWatcher, mkdirSync, readFileSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { Executor } from './executor/executor.js';
-import { ApprovalWindows } from './gateway/approval-window.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions } from './gateway/gateway.js';
 import { paths } from './paths.js';
-import { loadAllProfiles } from './profiles.js';
+import { type AuthProfile, loadAllProfiles } from './profiles.js';
 import { type CompiledRail, type RailCompileError, compileRailDir } from './spec/compile.js';
 import { openDb } from './store/db.js';
 import { Store } from './store/store.js';
@@ -14,18 +14,34 @@ import { Store } from './store/store.js';
 export interface RuntimeOptions {
   railsDir: string;
   channel?: string;
-  headed?: boolean;
+  /** Run rails without a visible browser window. Default: visible, so the user can watch the run. */
+  headless?: boolean;
   trace?: boolean;
   gateway?: Partial<GatewayOptions>;
-  /** Show calls waiting for approval in a window on the user's computer (the MCP server does). */
-  approvalWindows?: boolean;
-  log?: (line: string) => void;
+}
+
+export interface ReloadResult {
+  /** False when a rail failed to compile: the previous set stays in use, unchanged. */
+  ok: boolean;
+  rails: CompiledRail[];
+  failures: RailCompileError[];
+  /** Rails added, changed or removed by this reload. */
+  added: string[];
+  changed: string[];
+  removed: string[];
+  /** Pending / approved approvals expired because their rail changed or was removed. */
+  expiredApprovals: number;
 }
 
 export interface Runtime {
   gateway: Gateway;
+  /** The rails in use (replaced by a successful reload). */
   rails: CompiledRail[];
   failures: RailCompileError[];
+  /** Compile the rails directory again; swap the set in only if every rail compiles. */
+  reload(): ReloadResult;
+  /** Reload whenever the rails directory changes (debounced). Returns a function that stops watching. */
+  watch(onReload: (r: ReloadResult) => void, debounceMs?: number): () => void;
   close(): Promise<void>;
 }
 
@@ -35,20 +51,31 @@ export function openStore(owner = processOwnerId()): Store {
   return new Store(openDb(paths.stateDb()), owner);
 }
 
+/** Content hash of each rail's file, by rail name: what decides whether a rail changed. */
+function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
+  return new Map(rails.map((r) => {
+    let source = '';
+    try {
+      source = r.file ? readFileSync(r.file, 'utf8') : '';
+    } catch {
+      /* removed meanwhile: hash of nothing, a later reload sees it gone */
+    }
+    return [r.doc.name, createHash('sha256').update(source).digest('hex')];
+  }));
+}
+
 export function createRuntime(opts: RuntimeOptions): Runtime {
-  const profiles = loadAllProfiles();
-  const { rails, failures } = compileRailDir(opts.railsDir, { profiles });
+  let profiles: Map<string, AuthProfile> = loadAllProfiles();
+  const first = compileRailDir(opts.railsDir, { profiles });
+  let hashes = railHashes(first.rails);
   const store = openStore();
   const executor = new Executor({
-    headless: !opts.headed,
+    headless: opts.headless ?? false,
     ...(opts.trace !== undefined ? { trace: opts.trace } : {}),
     ...(opts.channel ? { channel: opts.channel } : {}),
   });
-  const windows = opts.approvalWindows
-    ? new ApprovalWindows(store, { ...(opts.channel ? { channel: opts.channel } : {}), ...(opts.log ? { log: opts.log } : {}) })
-    : undefined;
   const gateway = new Gateway(
-    new Map(rails.map((r) => [r.doc.name, r])),
+    new Map(first.rails.map((r) => [r.doc.name, r])),
     store,
     executor,
     (name) => {
@@ -56,17 +83,61 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
       return profile ? { profile, statePath: paths.profileState(name) } : undefined;
     },
     new AuditLog(paths.auditDir()),
-    { ...(windows ? { onApprovalPending: (id: string) => windows.show(id) } : {}), ...opts.gateway },
+    // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
+    { approvalReview: true, ...opts.gateway },
   );
-  return {
+
+  const rt: Runtime = {
     gateway,
-    rails,
-    failures,
+    rails: first.rails,
+    failures: first.failures,
+
+    reload() {
+      const nextProfiles = loadAllProfiles();
+      const { rails, failures } = compileRailDir(opts.railsDir, { profiles: nextProfiles });
+      const next = railHashes(rails);
+      const added = [...next.keys()].filter((n) => !hashes.has(n));
+      const changed = [...next.keys()].filter((n) => hashes.has(n) && hashes.get(n) !== next.get(n));
+      const removed = [...hashes.keys()].filter((n) => !next.has(n));
+      if (failures.length) return { ok: false, rails: rt.rails, failures, added, changed, removed, expiredApprovals: 0 };
+      // an approval was given for what the rail did then; once it changes, that no longer holds
+      const now = Date.now();
+      let expiredApprovals = 0;
+      for (const n of [...changed, ...removed]) expiredApprovals += store.expireApprovalsForRail(n, now);
+      profiles = nextProfiles;
+      hashes = next;
+      rt.rails = rails;
+      rt.failures = [];
+      gateway.setRails(new Map(rails.map((r) => [r.doc.name, r])));
+      return { ok: true, rails, failures, added, changed, removed, expiredApprovals };
+    },
+
+    watch(onReload, debounceMs = 800) {
+      mkdirSync(opts.railsDir, { recursive: true });
+      let timer: NodeJS.Timeout | undefined;
+      const watcher: FSWatcher = watch(opts.railsDir, () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          try {
+            onReload(rt.reload());
+          } catch {
+            /* the directory may be mid-change; the next event retries */
+          }
+        }, debounceMs);
+        timer.unref();
+      });
+      watcher.on('error', () => {});
+      return () => {
+        clearTimeout(timer);
+        watcher.close();
+      };
+    },
+
     async close() {
       gateway.close();
-      await windows?.close();
       await executor.close();
       store.db.close();
     },
   };
+  return rt;
 }

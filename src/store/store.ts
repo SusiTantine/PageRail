@@ -8,11 +8,16 @@ import { IN_FLIGHT } from './db.js';
 export interface StoreOptions {
   /** Lease validity; holders renew well before it expires. */
   leaseMs: number;
-  /** Validity of a pending approval, and of an approved one counted from approval time. */
-  approvalTtlMs: number;
+  /**
+   * Validity of a pending approval. Long enough for a whole batch: approvals are collected while the agent
+   * works through it and reviewed together at the end (approval-window.ts).
+   */
+  pendingTtlMs: number;
+  /** Validity of an approved approval, counted from approval time: the agent then retries them one by one. */
+  approvedTtlMs: number;
 }
 
-export const DEFAULT_STORE_OPTIONS: StoreOptions = { leaseMs: 15_000, approvalTtlMs: 15 * 60_000 };
+export const DEFAULT_STORE_OPTIONS: StoreOptions = { leaseMs: 15_000, pendingTtlMs: 4 * 3_600_000, approvedTtlMs: 3_600_000 };
 
 export interface EnqueueArgs {
   callId: string;
@@ -291,7 +296,7 @@ export class Store {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
         )
         .run(id, args.rail, args.paramsHash, args.keyHash, args.windowMs, args.paramsPreview, JSON.stringify(args.reasons),
-          args.conflictCallId, args.now, args.now + this.opts.approvalTtlMs);
+          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs);
       return this.getApproval(id) as ApprovalRow;
     });
     return tx.immediate();
@@ -323,8 +328,18 @@ export class Store {
         `UPDATE approvals SET status = 'approved', decided_at = ?, expires_at = ?, waived_call_ids = ?
           WHERE id = ? AND status = 'pending' AND expires_at > ?`,
       )
-      .run(now, now + this.opts.approvalTtlMs, JSON.stringify(waivedCallIds), id, now);
+      .run(now, now + this.opts.approvedTtlMs, JSON.stringify(waivedCallIds), id, now);
     return r.changes === 1;
+  }
+
+  /**
+   * A rail was changed or removed: its pending and approved (unused) approvals no longer describe what
+   * would run, so they expire. Returns how many.
+   */
+  expireApprovalsForRail(rail: string, now: number): number {
+    return this.db
+      .prepare(`UPDATE approvals SET status = 'expired', decided_at = COALESCE(decided_at, ?) WHERE rail = ? AND status IN ('pending','approved')`)
+      .run(now, rail).changes;
   }
 
   deny(id: string, now: number): boolean {

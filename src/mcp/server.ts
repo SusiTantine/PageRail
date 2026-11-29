@@ -1,6 +1,8 @@
 /**
  * MCP adapter (architecture.md 4.4). Uses the low-level Server because rail schemas are JSON Schema
  * (the high-level McpServer.registerTool expects Zod). Exposes one tool per rail and nothing else.
+ * The tool list follows the rails directory (hot reload): `setRails` swaps it and sends
+ * `notifications/tools/list_changed`, so the client fetches the new list without a restart.
  */
 import { createRequire } from 'node:module';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -30,13 +32,22 @@ export function toolFor(rail: CompiledRail): Tool {
   };
 }
 
-export function createMcpServer(gateway: Gateway, rails: readonly CompiledRail[], log: (msg: string) => void = () => {}): Server {
-  const server = new Server({ name: 'pagerail', version }, { capabilities: { tools: {} } });
-  const byName = new Map(rails.map((r) => [r.doc.name, r]));
-  const tools = rails.map(toolFor);
-  const validators = new Map<string, ValidateFunction>(
-    rails.map((r) => [r.doc.name, runtimeAjv.compile(envelopeSchema(r.outputSchema))]),
-  );
+export type PageRailMcpServer = Server & {
+  /** Replace the tools with this set of rails and tell the client the list changed. */
+  setRails(rails: readonly CompiledRail[]): Promise<void>;
+};
+
+export function createMcpServer(gateway: Gateway, rails: readonly CompiledRail[], log: (msg: string) => void = () => {}): PageRailMcpServer {
+  const server = new Server({ name: 'pagerail', version }, { capabilities: { tools: { listChanged: true } } });
+  let byName = new Map<string, CompiledRail>();
+  let tools: Tool[] = [];
+  let validators = new Map<string, ValidateFunction>();
+  const use = (set: readonly CompiledRail[]) => {
+    byName = new Map(set.map((r) => [r.doc.name, r]));
+    tools = set.map(toolFor);
+    validators = new Map(set.map((r) => [r.doc.name, runtimeAjv.compile(envelopeSchema(r.outputSchema))]));
+  };
+  use(rails);
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
@@ -82,5 +93,10 @@ export function createMcpServer(gateway: Gateway, rails: readonly CompiledRail[]
     };
   });
 
-  return server;
+  return Object.assign(server, {
+    async setRails(next: readonly CompiledRail[]) {
+      use(next);
+      await server.sendToolListChanged().catch((e: unknown) => log(`tools/list_changed not sent: ${(e as Error).message}`));
+    },
+  });
 }

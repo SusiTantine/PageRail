@@ -36,6 +36,13 @@ export interface ExecControl {
   /** Called synchronously right before the first commit step; false = lease lost, abort without acting. */
   onCommitting(): boolean;
   onStepDone?(done: number, total: number): void;
+  /**
+   * Trial runs only (recorder/trial.ts): runs on the page before the first step; throwing aborts the
+   * call without acting. `deadline` is read after it returns.
+   */
+  beforeSteps?(page: Page): Promise<void>;
+  /** Trial runs only: runs after the last step (or the failure), before the page is closed. */
+  afterSteps?(page: Page, result: ExecResult): Promise<void>;
 }
 
 export interface ExecInput {
@@ -155,6 +162,7 @@ export class Executor {
     };
 
     try {
+      if (ctl.beforeSteps) await ctl.beforeSteps(main);
       for (const [i, step] of doc.steps.entries()) {
         if (Date.now() >= ctl.deadline) throw new RailError('TIMEOUT', 'call deadline exceeded', i + 1);
         const stepMs = step.timeout ? parseDuration(step.timeout) : rail.stepTimeoutMs;
@@ -215,6 +223,7 @@ export class Executor {
           await context.tracing.stop().catch(() => {});
         }
       }
+      if (ctl.afterSteps) await ctl.afterSteps(main, result).catch(() => {});
       await context.close().catch(() => {});
     }
     return result;

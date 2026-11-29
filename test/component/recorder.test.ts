@@ -7,7 +7,7 @@
  * changes its recorder format, these tests are meant to fail.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
@@ -265,11 +265,56 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       expect(checkTrialParams(goodRail, { title: 'x'.repeat(101) }, good.grounding?.samples ?? {}).errors).toEqual(['/title maxLength']);
       const t = checkTrialParams(goodRail, tf?.params ?? {}, good.grounding?.samples ?? {});
       expect(t).toMatchObject({ duplicatesRecording: false, errors: [] });
-      const run = await runTrial(goodRail, t.params ?? {}, {});
+      // the trial waits on its confirmation page; nothing happens until the person clicks "开始试跑"
+      type Doc = { document: { getElementById(id: string): { click(): void } } };
+      const trial = async (decide: (page: Page) => Promise<void>, extra: { confirmTimeoutMs?: number } = {}) => {
+        let deciding: Promise<void> | undefined;
+        const outcome = await runTrial(goodRail, t.params ?? {}, {
+          startedBy: 'agent', source: tf?.source ?? '', headless: true, keepOpenMs: 0, ...extra,
+          onPage: (p) => { deciding = decide(p); },
+        });
+        await deciding;
+        return outcome;
+      };
+      // not confirmed in time; cancelled: the site is untouched
+      expect(await trial(async () => {}, { confirmTimeoutMs: 300 })).toEqual({ status: 'not_confirmed', reason: 'timeout' });
+      expect(await trial(async (p) => p.locator('#cancel').click())).toEqual({ status: 'not_confirmed', reason: 'cancelled' });
+      expect(site.posts).toEqual(['hello']);
+      const outcome = await trial(async (p) => {
+        await p.locator('#go:not([disabled])').waitFor(); // enabled only once the details are shown
+        expect(await p.locator('#site').textContent()).toBe(site.a);
+        expect(await p.locator('#params').textContent()).toContain('world');
+        expect(await p.locator('#source').textContent()).toContain('brief 中的第 2 条');
+        // a click made by a script is not the person's: it does not start the trial
+        await p.evaluate(() => (globalThis as unknown as Doc).document.getElementById('go').click());
+        await p.waitForTimeout(500);
+        expect(site.posts).toEqual(['hello']);
+        await p.locator('#go').click();
+      });
+      if (outcome.status !== 'ran') throw new Error(`trial not run: ${outcome.reason}`);
+      const run = outcome.result;
       expect(run.error).toBeUndefined();
       expect(site.posts).toEqual(['hello', 'world']); // one new record, not a second "hello"
-      saveTrialResult(meta.name, { at: new Date().toISOString(), ok: run.ok, railSha256: sourceHash(good.source ?? ''), committed: run.committed });
-      expect(loadTrialResult(meta.name)).toMatchObject({ ok: true, committed: true });
+      saveTrialResult(meta.name, { at: new Date().toISOString(), ok: run.ok, railSha256: sourceHash(good.source ?? ''), committed: run.committed, startedBy: 'agent' });
+      expect(loadTrialResult(meta.name)).toMatchObject({ ok: true, committed: true, startedBy: 'agent' });
+
+      // started by the agent (no terminal): JSON on stdout, trial.json only, a repeat of the recording refused
+      const tryCli = (): { code: number | undefined; json: unknown } => {
+        const lastLine = (s: string) => JSON.parse(s.trim().split('\n').at(-1) ?? '') as unknown;
+        try {
+          const stdout = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', 'try', meta.name, '--drafts', drafts], {
+            env: { ...process.env, PAGERAIL_HOME: home }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          return { code: 0, json: lastLine(stdout) };
+        } catch (e) {
+          const x = e as { status?: number; stdout?: string };
+          return { code: x.status, json: lastLine(String(x.stdout)) };
+        }
+      };
+      writeFileSync(join(bundle, 'trial.json'), JSON.stringify({ params: { title: 'hello' } }));
+      expect(tryCli()).toEqual({ code: 1, json: { status: 'duplicates_recording' } });
+      rmSync(join(bundle, 'trial.json'));
+      expect(tryCli()).toEqual({ code: 2, json: { status: 'no_trial_data' } });
 
       // an agent that adds a step nobody recorded and widens the origins
       const bad = structuredClone(doc);

@@ -5,11 +5,15 @@
  * recorded values: the parameters come from the author (command line or prompts) or from `trial.json`,
  * which the authoring agent fills with one item of the business data the author gave in the brief.
  * A write / destructive trial whose idempotency key equals the recording's is flagged as a duplicate.
+ *
+ * The author's terminal or the author's agent may start a trial; either way it runs in a visible browser
+ * and does nothing until the person clicks "开始试跑" on the confirmation page shown in that window.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Executor } from '../executor/executor.js';
+import type { Page } from 'playwright';
+import { type ExecResult, Executor } from '../executor/executor.js';
 import { paths } from '../paths.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
@@ -74,6 +78,8 @@ export interface TrialResult {
   code?: string;
   step?: number;
   committed: boolean;
+  /** Who started it; either way the person confirmed it by clicking in the trial's browser window. */
+  startedBy?: TrialStarter;
 }
 
 export const sourceHash = (source: string) => createHash('sha256').update(source).digest('hex');
@@ -90,18 +96,162 @@ export function loadTrialResult(name: string): TrialResult | undefined {
 export interface TrialRunOptions {
   profile?: AuthProfile;
   storageStatePath?: string;
-  headed?: boolean;
   channel?: string;
+  /** Where the trial data came from (trial.json's note), shown on the confirmation page. */
+  source?: string;
+  /** Who started the trial, shown on the confirmation page. */
+  startedBy: TrialStarter;
+  /** How long the confirmation page waits for the person. Default 5 minutes. */
+  confirmTimeoutMs?: number;
+  /** How long the window stays open after the run unless the person closes it. Default 5 minutes. */
+  keepOpenMs?: number;
+  log?: (line: string) => void;
+  /** Tests only: the CLI always runs trials in a visible browser. */
+  headless?: boolean;
+  /** Tests only: the page the trial runs in, as soon as it exists. */
+  onPage?: (page: Page) => void;
 }
 
-/** Run the draft once, exactly as a real call would execute (same executor, session and domain lock). */
-export async function runTrial(rail: CompiledRail, params: Record<string, unknown>, opts: TrialRunOptions) {
-  const executor = new Executor({ headless: !opts.headed, trace: true, ...(opts.channel ? { channel: opts.channel } : {}) });
+export type TrialStarter = 'terminal' | 'agent';
+
+export type TrialOutcome =
+  | { status: 'not_confirmed'; reason: 'cancelled' | 'timeout' | 'closed' }
+  | { status: 'ran'; result: ExecResult };
+
+const MINUTES_5 = 5 * 60 * 1000;
+const RISK_TEXT: Record<string, string> = {
+  read: '只读操作：只读取页面，不改动网站数据',
+  write: '写入操作：会在网站上真实写入数据',
+  destructive: '破坏性操作：会在网站上真实删除或覆盖数据，可能无法恢复',
+};
+
+/**
+ * Shown in the trial's own window before anything happens. Only a real click of the person counts
+ * (`isTrusted`); the page has no network access and the values are set as text, never as HTML.
+ */
+const CONFIRM_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>PageRail 试跑确认</title>
+<style>
+body{font:15px/1.6 system-ui,sans-serif;margin:40px auto;max-width:760px;color:#222}
+h1{font-size:22px;margin:0 0 16px}
+.risk{padding:10px 14px;border-radius:6px;margin:12px 0;background:#fff4e6;border:1px solid #e8590c}
+.risk.read{background:#ebfbee;border-color:#2b8a3e}.risk.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
+table{border-collapse:collapse;width:100%;margin:12px 0}td{border:1px solid #ddd;padding:6px 10px;vertical-align:top;word-break:break-all}
+td:first-child{width:180px;color:#555;white-space:nowrap}
+.muted{color:#777;font-size:13px}
+button{font:inherit;padding:8px 22px;margin-right:12px;cursor:pointer;border-radius:6px;border:1px solid #888;background:#fff}
+#go{background:#1c7ed6;color:#fff;border-color:#1c7ed6}button:disabled{opacity:.5;cursor:default}
+#state{margin-top:14px;font-weight:600}
+</style></head><body>
+<h1>确认试跑 rail「<span id="name"></span>」</h1>
+<div>站点：<b id="site"></b></div>
+<div id="risk" class="risk"></div>
+<div>发起方：<span id="by"></span></div>
+<div class="muted" id="source"></div>
+<table id="params"></table>
+<p class="muted">点击“开始试跑”后，PageRail 会在这个窗口里按 rail 的步骤真实执行一次（共 <span id="steps"></span> 步），你可以看着它操作。试跑结束后窗口会保留，看完后关闭即可。</p>
+<button id="go" type="button" disabled>开始试跑</button><button id="cancel" type="button" disabled>取消</button>
+<div id="state"></div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const done = (v) => {
+    window.__pagerailTrial = v;
+    $('go').disabled = true;
+    $('cancel').disabled = true;
+    $('state').textContent = v === 'go' ? '已确认，正在试跑……' : '已取消，可以关闭这个窗口。';
+  };
+  $('go').addEventListener('click', (e) => { if (e.isTrusted && !window.__pagerailTrial) done('go'); });
+  $('cancel').addEventListener('click', (e) => { if (e.isTrusted && !window.__pagerailTrial) done('cancel'); });
+  window.__pagerailShow = (d) => {
+    $('name').textContent = d.name;
+    $('site').textContent = d.site;
+    $('risk').textContent = d.riskText;
+    $('risk').className = 'risk ' + d.risk;
+    $('by').textContent = d.by;
+    $('source').textContent = d.source ? '数据来源：' + d.source : '';
+    $('steps').textContent = String(d.steps);
+    const t = $('params');
+    if (!d.params.length) t.insertRow().insertCell().textContent = '（这个 rail 没有参数）';
+    for (const [k, v] of d.params) {
+      const r = t.insertRow();
+      r.insertCell().textContent = k;
+      r.insertCell().textContent = v;
+    }
+    // only now that everything is shown can the person decide
+    $('go').disabled = false;
+    $('cancel').disabled = false;
+  };
+})();
+</script></body></html>`;
+
+const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/**
+ * Run the draft once, exactly as a real call would execute (same executor, session and domain lock), in a
+ * visible browser: the window first shows what is about to run, and nothing happens until the person
+ * clicks "开始试跑" there. The window stays open after the run so the person can see the result.
+ */
+export async function runTrial(rail: CompiledRail, params: Record<string, unknown>, opts: TrialRunOptions): Promise<TrialOutcome> {
+  const log = opts.log ?? (() => {});
+  const executor = new Executor({ headless: opts.headless ?? false, trace: true, ...(opts.channel ? { channel: opts.channel } : {}) });
+  const sensitive = new Set(rail.sensitiveParams);
+  let notConfirmed: 'cancelled' | 'timeout' | 'closed' | undefined;
+  let confirmedAt: number | undefined;
   try {
-    return await executor.run(
+    const result = await executor.run(
       { rail, params, ...(opts.profile ? { profile: opts.profile } : {}), ...(opts.storageStatePath ? { storageStatePath: opts.storageStatePath } : {}) },
-      { callId: `trial-${rail.doc.name}-${Date.now()}`, deadline: Date.now() + rail.callTimeoutMs, onCommitting: () => true },
+      {
+        callId: `trial-${rail.doc.name}-${Date.now()}`,
+        // counted from the person's confirmation, not from opening the window
+        get deadline() {
+          return (confirmedAt ?? Date.now()) + rail.callTimeoutMs;
+        },
+        onCommitting: () => true,
+        beforeSteps: async (page) => {
+          opts.onPage?.(page);
+          await page.setContent(CONFIRM_HTML);
+          await page.evaluate((d) => (globalThis as unknown as { __pagerailShow(x: unknown): void }).__pagerailShow(d), {
+            name: rail.doc.name,
+            site: rail.doc.allowed_origins[0] ?? '',
+            risk: rail.doc.risk,
+            riskText: RISK_TEXT[rail.doc.risk] ?? rail.doc.risk,
+            by: opts.startedBy === 'agent' ? 'Agent（由你在这里确认）' : '终端',
+            source: opts.source ?? '',
+            steps: rail.doc.steps.length,
+            params: Object.entries(params).map(([k, v]) => [k, sensitive.has(k) ? '●●●●（敏感参数，不显示）' : shown(v)]),
+          });
+          log('请在打开的浏览器窗口中查看试跑内容，点击“开始试跑”或“取消”。');
+          const decision = await Promise.race([
+            page
+              .waitForFunction(() => (globalThis as unknown as { __pagerailTrial?: string }).__pagerailTrial, undefined, {
+                timeout: opts.confirmTimeoutMs ?? MINUTES_5,
+                polling: 200,
+              })
+              .then((h) => h.jsonValue() as Promise<string>),
+            new Promise<string>((res) => page.once('close', () => res('closed'))),
+          ]).catch(() => (page.isClosed() ? 'closed' : 'timeout'));
+          if (decision !== 'go') {
+            notConfirmed = decision === 'cancel' ? 'cancelled' : decision === 'closed' ? 'closed' : 'timeout';
+            throw new Error('trial not confirmed');
+          }
+          confirmedAt = Date.now();
+          log('已确认，开始试跑。');
+        },
+        afterSteps: async (page) => {
+          if (notConfirmed || page.isClosed()) return;
+          log('试跑结束。浏览器窗口保留，看完结果后关闭窗口即可（最多保留 5 分钟）。');
+          await new Promise<void>((res) => {
+            const t = setTimeout(res, opts.keepOpenMs ?? MINUTES_5);
+            t.unref();
+            page.once('close', () => {
+              clearTimeout(t);
+              res();
+            });
+          });
+        },
+      },
     );
+    return notConfirmed ? { status: 'not_confirmed', reason: notConfirmed } : { status: 'ran', result };
   } finally {
     await executor.close();
   }

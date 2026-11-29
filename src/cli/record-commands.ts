@@ -19,7 +19,7 @@ import { type DraftCheck, checkDraft } from '../recorder/draft.js';
 import type { DraftMeta } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
-import { checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash } from '../recorder/trial.js';
+import { type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash } from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, actionOf } from '../spec/types.js';
@@ -192,43 +192,64 @@ export function registerRecordCommands(program: Command): void {
     .argument('<name>', 'rail name')
     .option('--drafts <dir>', 'authoring bundles directory', 'drafts')
     .option('--baseline', "try the recorder's baseline draft instead")
-    .option('-p, --param <key=value>', 'trial parameter (repeatable); otherwise trial.json or prompts', collect, [])
-    .option('--headed', 'show the browser window')
+    .option('-p, --param <key=value>', 'trial parameter (repeatable, terminal only); otherwise trial.json or prompts', collect, [])
     .option('--channel <channel>', 'browser channel, e.g. msedge')
-    .description('run the draft once with trial data you confirm (interactive terminal only; it really acts on the site)')
-    .action(async (name: string, opts: { drafts: string; baseline?: boolean; param: string[]; headed?: boolean; channel?: string }) => {
-      if (!process.stdin.isTTY || !process.stdout.isTTY) {
-        console.error('pagerail draft try 会真实操作网站，必须由作者本人在交互式终端中运行。');
-        process.exitCode = 2;
-        return;
-      }
+    .description('run the draft once with new trial data, in a visible browser where you confirm it first (it really acts on the site)')
+    .action(async (name: string, opts: { drafts: string; baseline?: boolean; param: string[]; channel?: string }) => {
+      // Started from the author's terminal, or by the author's agent (no terminal, JSON result on stdout).
+      // Either way the trial runs in a visible browser and waits for the person to click "开始试跑" there.
+      const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
+      const say = (line: string) => (tty ? console.log(line) : console.error(line));
+      const finish = (status: string, extra: Record<string, unknown>, code: number) => {
+        if (!tty) console.log(JSON.stringify({ status, ...extra }));
+        process.exitCode = code;
+      };
+
       const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), ...(opts.baseline ? { baseline: true } : {}) });
       if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
-        printDiagnostics(c);
-        console.error('检查未通过，先修改 rail 再试跑。');
-        process.exitCode = 1;
-        return;
+        if (tty) printDiagnostics(c);
+        say(`检查未通过，先修改 rail 再试跑（${cliPrefix()} draft check ${name} 查看详情）。`);
+        return finish('check_failed', { errors: c.diagnostics.filter((d) => d.level === 'error').length }, 1);
       }
       const rail = c.rail;
       const source = c.source;
       const props = rail.doc.params.properties;
       const required = new Set(rail.doc.params.required ?? []);
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      let answered = false;
+      const startedBy: TrialStarter = tty ? 'terminal' : 'agent';
+
+      // 1. trial data: command line > trial.json (one item of the author's business data) > ask.
+      //    Started by the agent: trial.json only, so the data the person agreed to in the chat is the data used.
+      let params: Record<string, unknown> | undefined;
+      let dataSource: string | undefined;
+      const rl = tty ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
       try {
-        // 1. trial data: command line > trial.json (one item of the author's business data) > ask
-        let params: Record<string, unknown> | undefined;
-        if (opts.param.length) params = coerce(props, opts.param);
-        else {
+        if (!rl) {
+          if (opts.param.length) {
+            say('由 Agent 发起的试跑只使用 trial.json 中的数据，不接受 -p。');
+            return finish('invalid_params', { errors: ['use trial.json'] }, 2);
+          }
+          const tf = loadTrialFile(join(opts.drafts, name));
+          if (!tf) {
+            say('没有 trial.json：请先向作者要一组新的试跑数据，写入 trial.json，并得到作者同意后再试跑。');
+            return finish('no_trial_data', {}, 2);
+          }
+          params = tf.params;
+          dataSource = tf.source;
+        } else if (opts.param.length) {
+          params = coerce(props, opts.param);
+        } else {
           const tf = loadTrialFile(join(opts.drafts, name));
           if (tf) {
             console.log(`试跑数据（trial.json${tf.source ? `，${escapeUnsafe(tf.source)}` : ''}）：`);
             for (const [k, v] of Object.entries(tf.params)) console.log(`  ${k} = ${displayValue(props[k], v)}`);
             const a = await rl.question('用这组数据试跑？输入 y 使用，其他输入改为逐项填写：');
-            if (a.trim().toLowerCase() === 'y') params = tf.params;
+            if (a.trim().toLowerCase() === 'y') {
+              params = tf.params;
+              dataSource = tf.source;
+            }
           }
         }
-        if (!params) {
+        if (!params && rl) {
           console.log('请输入试跑数据（不要用录制时的数据，录制时已经执行过一次）：');
           params = {};
           for (const [k, p] of Object.entries(props)) {
@@ -248,50 +269,59 @@ export function registerRecordCommands(program: Command): void {
         }
 
         // 2. validate, and catch a repeat of what the recording already wrote
-        const t = checkTrialParams(rail, params, c.grounding.samples);
+        const t = checkTrialParams(rail, params ?? {}, c.grounding.samples);
         if (!t.params) {
-          console.error(`试跑数据不满足参数约束：${t.errors.join('；')}`);
-          process.exitCode = 1;
-          return;
+          say(`试跑数据不满足参数约束：${t.errors.join('；')}`);
+          return finish('invalid_params', { errors: t.errors }, 1);
         }
         if (t.duplicatesRecording) {
+          if (!rl) {
+            say('这组数据的幂等键与录制时的数据相同：录制时已经写入过一次，试跑会产生重复数据。请换一组数据。');
+            return finish('duplicates_recording', {}, 1);
+          }
           console.log('！这组数据的幂等键与录制时的数据相同：录制时已经写入过一次，继续会产生重复数据。');
           if ((await rl.question('仍然用它试跑？输入 y 继续，其他输入取消：')).trim().toLowerCase() !== 'y') return void console.log('已取消。');
         }
-        const site = rail.doc.allowed_origins[0];
-        const what = rail.doc.risk === 'read' ? '只读操作' : rail.doc.risk === 'write' ? '写入操作' : '破坏性操作';
-        if ((await rl.question(`将在 ${site} 上真实执行一次${what}。输入 y 开始试跑，其他输入取消：`)).trim().toLowerCase() !== 'y') {
-          return void console.log('已取消。');
-        }
-        answered = true;
-        rl.close();
+        rl?.close();
 
-        // 3. run exactly as a real call would
+        // 3. run exactly as a real call would, after the person confirms it in the browser window
         let profile: AuthProfile | undefined;
         let statePath: string | undefined;
         if (rail.doc.auth_profile) {
           profile = loadProfile(rail.doc.auth_profile);
           statePath = paths.profileState(rail.doc.auth_profile);
         }
-        const r = await runTrial(rail, t.params, {
+        say(`将打开浏览器窗口，在 ${rail.doc.allowed_origins[0]} 上试跑；在窗口里点击“开始试跑”之前不会做任何操作。`);
+        const outcome = await runTrial(rail, t.params, {
+          startedBy,
           ...(profile ? { profile } : {}), ...(statePath ? { storageStatePath: statePath } : {}),
-          ...(opts.headed ? { headed: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}),
+          ...(opts.channel ? { channel: opts.channel } : {}), ...(dataSource ? { source: dataSource } : {}),
+          log: say,
         });
+        if (outcome.status === 'not_confirmed') {
+          const why = { cancelled: '在浏览器中点了取消', timeout: '5 分钟内没有在浏览器中确认', closed: '浏览器窗口被关闭' }[outcome.reason];
+          say(`没有试跑：${why}。网站没有任何改动。`);
+          return finish('not_confirmed', { reason: outcome.reason }, 1);
+        }
+        const r = outcome.result;
         saveTrialResult(name, {
-          at: new Date().toISOString(), ok: r.ok, railSha256: sourceHash(source), committed: r.committed,
+          at: new Date().toISOString(), ok: r.ok, railSha256: sourceHash(source), committed: r.committed, startedBy,
           ...(r.error ? { code: r.error.code, ...(r.error.step !== undefined ? { step: r.error.step } : {}) } : {}),
         });
         if (r.ok) {
-          console.log(`试跑成功。返回数据：${displayJson(r.data ?? {})}`);
-          console.log(`请到网站上确认结果符合预期，然后运行 ${cliPrefix()} draft accept ${name}。`);
-        } else {
-          const side = r.committed ? '可能已经改动了网站数据，请到网站上核实' : '还没有到提交步骤，网站数据没有改动';
-          console.log(`试跑失败：${r.error?.code}${r.error?.step ? `（第 ${r.error.step} 步）` : ''} ${r.error?.detail ?? ''}`);
-          console.log(`  ${side}${r.tracePath ? `；执行记录：${r.tracePath}（npx playwright show-trace 查看）` : ''}`);
-          process.exitCode = 1;
+          say(`试跑成功。返回数据：${displayJson(r.data ?? {})}`);
+          say(`请作者确认网站上的结果符合预期，然后由作者本人运行 ${cliPrefix()} draft accept ${name}。`);
+          return finish('ok', { data: r.data ?? {} }, 0);
         }
+        const side = r.committed ? '可能已经改动了网站数据，请到网站上核实' : '还没有到提交步骤，网站数据没有改动';
+        say(`试跑失败：${r.error?.code}${r.error?.step ? `（第 ${r.error.step} 步）` : ''} ${r.error?.detail ?? ''}`);
+        say(`  ${side}${r.tracePath ? `；执行记录：${r.tracePath}（npx playwright show-trace 查看）` : ''}`);
+        return finish('failed', {
+          code: r.error?.code, ...(r.error?.step !== undefined ? { step: r.error.step } : {}), detail: r.error?.detail ?? '',
+          committed: r.committed, ...(r.tracePath ? { trace: r.tracePath } : {}),
+        }, 1);
       } finally {
-        if (!answered) rl.close();
+        rl?.close();
       }
     });
 
@@ -345,6 +375,7 @@ export function registerRecordCommands(program: Command): void {
       const tried = !trial
         ? `还没有试跑（可以先运行 ${cliPrefix()} draft try ${name}）`
         : `${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
+          + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`
           + (trial.railSha256 !== sourceHash(c.source) ? '；试跑之后 rail 有修改' : '');
       console.log('==========');
       console.log(`试跑：${tried}`);

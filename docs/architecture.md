@@ -374,7 +374,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail mcp` | 启动 MCP stdio 服务 |
 | `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
 | `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
-| `pagerail draft try <name>` | 用作者确认的试跑数据真实执行一次草稿（需要交互式 TTY，可选） |
+| `pagerail draft try <name>` | 用新的试跑数据真实执行一次草稿：作者在终端或作者的 Agent 发起，在有头浏览器的确认页上由作者点击确认后执行（可选） |
 | `pagerail draft accept <name>` | 审阅并启用 rail（需要交互式 TTY） |
 
 ### 4.6 Recorder
@@ -475,7 +475,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | `baseline.rail.yaml` | 规则基线草稿 |
 | `rail-spec.md` | 规格副本 |
 | `<name>.rail.yaml`、`NOTES.md` | 由 Agent 编写：rail 本身，以及各项决定的理由和需要作者回答的问题 |
-| `trial.json`（可选） | 由 Agent 编写：从作者在讲解中给出的业务数据里挑一条，作为试跑参数，并注明来源；不得使用录制时的值，没有业务数据时不写 |
+| `trial.json`（可选） | 由 Agent 编写：从作者在讲解中给出的业务数据里挑一条，作为试跑参数，并注明来源；不得使用录制时的值，没有业务数据时向作者要，不编造 |
 
 同时在 `~/.pagerail/drafts/<name>/` 保存录制原件。**校验只使用这份原件**，Agent 修改工作目录里的 `recording.json` 不影响结果。
 
@@ -498,13 +498,23 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 
 **`pagerail draft try <name>`**（可选）：在启用前用**新的数据**真实执行一次草稿。录制时操作已经执行过一次，照搬录制的值会写入重复数据，也测不出参数化是否正确。
 
-1. 试跑数据的来源依次为：命令行 `-p key=value`；录制包中的 `trial.json`（展示给作者确认，不确认则改为逐项输入）；在终端逐项询问（提示类型与约束）。
-2. 按参数 schema 校验（错误信息不回显取值）。write / destructive rail 的试跑数据如果与录制时的数据幂等键相同，明确警告"会产生重复数据"，作者输入 `y` 才继续。
-3. 说明将在哪个站点真实执行哪一级风险的操作，作者确认后执行。执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。
-4. 显示返回数据，或错误码、所在步骤、副作用是否可能已发生以及执行记录（trace）的位置；结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希。
+可以由作者在终端运行，也可以由作者的 Agent 运行（没有终端时）。AGENT.md 要求 Agent 在试跑前先在对话里列出站点、风险等级和试跑数据并征得作者同意；
+这一点 PageRail 无法核实，真正的确认在下面第 3 步的浏览器窗口里。
+
+1. 试跑数据：在终端运行时依次来自命令行 `-p key=value`、录制包中的 `trial.json`（展示给作者确认，不确认则改为逐项输入）、在终端逐项询问（提示类型与约束）。
+   由 Agent 运行时只使用 `trial.json`（不接受 `-p`），使作者在对话里同意的数据就是实际使用的数据；没有 `trial.json` 时不执行。
+2. 按参数 schema 校验（错误信息不回显取值）。write / destructive rail 的试跑数据如果与录制时的数据幂等键相同：在终端运行时明确警告"会产生重复数据"，作者输入 `y` 才继续；
+   由 Agent 运行时直接拒绝。
+3. 一律在有头浏览器中执行。执行用的窗口先显示确认页（不访问网络，取值以纯文本显示，敏感参数打码）：rail 名、站点、风险等级说明、发起方、数据来源、每个参数和步骤数。
+   页面内容就绪后按钮才可用；只有作者真实的点击（`isTrusted`）"开始试跑"才会执行，页面脚本触发的点击无效。取消、关闭窗口或 5 分钟内未确认都不执行。
+   这个浏览器由 PageRail 启动，不开放远程调试端口，Agent 无法代替作者点击。调用期限从确认时起算。
+4. 执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。执行结束后窗口保留到作者关闭（最多 5 分钟），作者可以看到最终页面。
+5. 显示返回数据，或错误码、所在步骤、副作用是否可能已发生以及执行记录（trace）的位置；由 Agent 运行时，结果以一行 JSON 输出到 stdout（`status` 为 `ok` / `failed` /
+   `not_confirmed` / `duplicates_recording` / `no_trial_data` / `invalid_params` / `check_failed`），提示信息输出到 stderr。
+   结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希和发起方。
 
 **`pagerail draft accept <name>`**：只能在交互式终端运行（与 `approve` 相同的理由）。重新执行全部检查，展示 rail 原文、每一步对应的录制操作与作者的说明、
-warning、Agent 的 NOTES.md（全部经过控制字符转义），以及试跑情况（未试跑 / 成功 / 失败，试跑之后 rail 是否有修改），作者输入 `y` 后才写入 `rails/<name>.rail.yaml`。试跑不是启用的前提。
+warning、Agent 的 NOTES.md（全部经过控制字符转义），以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），作者输入 `y` 后才写入 `rails/<name>.rail.yaml`。试跑不是启用的前提。
 `--baseline` 审阅并启用规则基线草稿，用于不借助 Agent 的场景。
 
 **信任边界**：

@@ -151,7 +151,8 @@ npx tsx src/cli/index.ts record wp_my_draft --risk write --profile wp_admin --st
 #    并用下面的命令检查、修改，直到没有 error
 npx tsx src/cli/index.ts draft check wp_my_draft
 
-# 3. （可选）你本人用一组新的数据试跑一次：会真实操作网站
+# 3. （可选）用一组新的数据试跑一次：会真实操作网站。可以你自己运行，也可以让 Agent 征得你同意后运行；
+#    都会打开浏览器窗口，你在窗口里点“开始试跑”后才执行
 npx tsx src/cli/index.ts draft try wp_my_draft
 
 # 4. 你本人审阅并启用（只能在交互式终端运行）
@@ -165,7 +166,7 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
   - 密码不录制。
 - **录制包**（`drafts/<name>/`，已加入 .gitignore）包括：给 Agent 的说明 `AGENT.md`、你的讲解、结构化录制（来自网页的内容单独标注为不可信数据）、一份按规则推断的基线草稿，以及规格副本。
 - **`draft check`** 除静态检查外还做接地检查：Agent 写的 rail 只能做录制中真实发生过的操作、使用录到的定位器、访问录制时指定的站点；发过写请求的步骤必须标 commit；参数约束要能接受录制时的真实取值。校验依据是保存在 `~/.pagerail/drafts/` 的录制原件。
-- **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`，先给你确认），或者逐项问你；如果和录制时的数据重复，会先警告。
+- **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`），或者逐项问你；如果和录制时的数据重复，会先警告（由 Agent 运行时直接拒绝）。Agent 可以发起试跑，但要先在对话里征得你同意；试跑总在你看得见的浏览器窗口里进行，窗口先显示要执行的内容，你点击“开始试跑”后才执行，结束后窗口保留到你关闭。
 - **`draft accept`** 展示 rail、每一步对应的录制操作和你的说明、Agent 写的理由以及试跑情况，你确认后才写入 `rails/`。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
 
 规则详见 [架构设计 4.6–4.7](docs/architecture.md#46-recorder)。

@@ -84,7 +84,7 @@ export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: s
 
 ## 硬性约束（\`${checkCmd}\` 会逐条检查）
 
-- **D1** \`name: ${meta.name}\`、\`allowed_origins: ${JSON.stringify(meta.allowed_origins)}\`${meta.auth_profile ? `、\`auth_profile: ${meta.auth_profile}\`` : '、不设置 auth_profile'} 不能改；\`risk\` 至少为 \`${meta.risk}\`，只能调高。
+- **D1** \`name: ${meta.name}\`、${meta.site ? `\`site: ${meta.site}\`、` : ''}\`allowed_origins: ${JSON.stringify(meta.allowed_origins)}\`${meta.auth_profile ? `、\`auth_profile: ${meta.auth_profile}\`` : '、不设置 auth_profile'} 不能改；\`risk\` 至少为 \`${meta.risk}\`，只能调高。
 - **D2** 除 \`assert\` / \`wait_for\` 外，每个步骤都必须**按顺序**对应 recording.json 里一次同类的操作（\`clear\` 对应清空了的 fill）。不能添加录制中没有发生过的操作；\`hover\` 允许但会被警告；\`custom\`、\`go_back\`、\`reload\`、\`dblclick\` 不允许。可以省略录制中多余的操作。
 - **D3** 步骤的定位器必须是对应操作 \`page.candidates\` 中 \`unique: true\` 的一个（\`verified: true\` 的最可靠）。可以把其中的具体值换成 \`{{参数}}\`，代入录制时的值后必须与候选一致；不能用 \`exact: false\`。
 - **D4** \`fill\` 的 value、\`select\` 的 option、\`goto\` 的地址，代入录制时的值后必须与录制一致。密码类输入（\`sensitive: true\`）的 value 只能是一个声明了 \`x-sensitive: true\` 的参数。
@@ -92,7 +92,7 @@ export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: s
 - **D6** 录制时的取值必须满足你写的参数约束（maxLength、pattern、enum…）。
 - 上传（\`upload\`）只能从作者机器上的上传目录里按文件名选文件（\`files\` 里只能是文件名或参数，不能含路径），并且必须是 commit 步骤（R19）。
 - **D9** 录制时弹出过对话框的步骤，必须用 \`dialog\` 声明，且 \`type\` 和 \`action\` 与作者当时的选择（\`dialog_answers\`）一致；\`message_contains\` 必须是录制到的提示文字的一部分。没弹出对话框的步骤不能声明 \`dialog\`。
-- 另外必须通过 rail-spec.md 第 8 节的全部静态检查（R1–R17），例如最后一个 commit 步骤要有强证据（R13）。
+- 另外必须通过 rail-spec.md 第 8 节的全部静态检查（R1–R20），例如最后一个 commit 步骤要有强证据（R13）。
 
 ## 编写要点
 

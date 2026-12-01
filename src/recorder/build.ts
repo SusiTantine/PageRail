@@ -11,6 +11,8 @@ export interface BuildOptions {
   name: string;
   risk: Risk;
   authProfile?: string;
+  /** Site code (sites.yaml). */
+  site?: string;
   /** Keep typed values as literals instead of turning them into parameters. */
   literal?: boolean;
 }
@@ -337,6 +339,7 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
     name: opts.name,
     description: 'TODO：写给 Agent 的说明——这条 rail 做什么、各参数的含义、返回什么（录制生成的草稿）',
     risk: opts.risk,
+    ...(opts.site ? { site: opts.site } : {}),
     allowed_origins: rec.allowedOrigins,
     ...(opts.authProfile ? { auth_profile: opts.authProfile } : {}),
     params: { type: 'object', ...(required.length ? { required } : {}), properties },

@@ -265,13 +265,14 @@ export const railMetaSchema = {
   $id: 'https://pagerail.dev/schemas/rail-v1.json',
   type: 'object',
   additionalProperties: false,
-  required: ['name', 'description', 'risk', 'allowed_origins', 'params', 'steps'],
+  required: ['name', 'description', 'risk', 'params', 'steps'],
   definitions: { locator, expect, scalarExtractor },
   properties: {
     spec_version: { const: 1 },
     name: { type: 'string', pattern: '^[a-z][a-z0-9_]{2,63}$' },
     description: { type: 'string', minLength: 1, maxLength: 500 },
     risk: { enum: ['read', 'write', 'destructive'] },
+    site: { type: 'string', pattern: '^[a-z][a-z0-9]{1,15}$' },
     allowed_origins: { type: 'array', minItems: 1, uniqueItems: true, items: nonEmpty },
     auth_profile: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },
     params: {

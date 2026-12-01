@@ -9,6 +9,7 @@ import { type ActionInfo, type CheckOptions, type Diagnostic, checkRail } from '
 import { parseDuration } from './duration.js';
 import { railMetaSchema } from './meta-schema.js';
 import { invisibleCharPattern } from './normalize.js';
+import { type Site, SiteTableError, loadSites } from '../sites.js';
 import type { Extractor, ParamSchema, RailDoc, ScalarExtractor } from './types.js';
 
 export const DEFAULT_STEP_TIMEOUT_MS = 10_000;
@@ -20,6 +21,8 @@ const VENDOR_KEYWORDS = ['x-sensitive', 'x-multiline'];
 export interface CompiledRail {
   doc: RailDoc;
   file?: string;
+  /** The rail's site from the site table (absent when compiled without one). */
+  site?: Site;
   /** Full server-side parameter schema (author schema + injected constraints). */
   paramsSchema: Record<string, unknown>;
   /** Schema published as the MCP tool inputSchema (no \p{…} patterns, plus _approval_id). */
@@ -152,8 +155,10 @@ export function buildOutputSchema(doc: RailDoc): Record<string, unknown> {
 
 // ---------- entry points ----------
 
-export interface CompileOptions extends Omit<CheckOptions, 'fileName'> {
+export interface CompileOptions extends Omit<CheckOptions, 'fileName' | 'sites'> {
   file?: string;
+  /** The site table; undefined skips the site checks (R20). */
+  sites?: ReadonlyMap<string, Site>;
 }
 
 export function compileRailSource(src: string, opts: CompileOptions = {}): CompiledRail {
@@ -178,11 +183,20 @@ export function compileRailObject(raw: unknown, opts: CompileOptions = {}): Comp
   const file = opts.file;
   if (!validateMeta(raw)) throw new RailCompileError(file, ajvDiagnostics('SCHEMA', validateMeta.errors));
   const doc = raw as RailDoc;
+  const site = doc.site ? opts.sites?.get(doc.site) : undefined;
+  if (!doc.allowed_origins) {
+    // left out: the site's address is the only allowed origin
+    if (!site) {
+      throw new RailCompileError(file, [{ rule: 'R5', level: 'error', path: '/allowed_origins', message: '缺少 allowed_origins（声明了已登记的 site 时可以省略）' }]);
+    }
+    doc.allowed_origins = [site.origin];
+  }
 
   const checkOpts: CheckOptions = {};
   if (file !== undefined) checkOpts.fileName = basename(file);
   if (opts.actions !== undefined) checkOpts.actions = opts.actions;
   if (opts.profiles !== undefined) checkOpts.profiles = opts.profiles;
+  if (opts.sites !== undefined) checkOpts.sites = opts.sites;
   const diagnostics = checkRail(doc, checkOpts);
 
   // R3 (cont.): defaults must satisfy their own parameter schema
@@ -228,6 +242,7 @@ export function compileRailObject(raw: unknown, opts: CompileOptions = {}): Comp
     warnings: diagnostics.filter((d) => d.level === 'warning'),
   };
   if (file !== undefined) compiled.file = file;
+  if (site) compiled.site = site;
   return compiled;
 }
 
@@ -240,10 +255,25 @@ export interface DirResult {
   failures: RailCompileError[];
 }
 
-/** Compile every *.rail.yaml in a directory; also enforces name uniqueness (R1). */
+/**
+ * Compile every *.rail.yaml in a directory against the directory's site table (sites.yaml, unless `sites` is
+ * given); also enforces name uniqueness (R1). A site table that does not parse is a failure of its own, and
+ * the rails are then checked against an empty table.
+ */
 export function compileRailDir(dir: string, opts: Omit<CompileOptions, 'file'> = {}): DirResult {
   const rails: CompiledRail[] = [];
   const failures: RailCompileError[] = [];
+  let sites = opts.sites;
+  if (!sites) {
+    try {
+      sites = loadSites(dir);
+    } catch (e) {
+      if (!(e instanceof SiteTableError)) throw e;
+      failures.push(new RailCompileError(join(dir, 'sites.yaml'), e.problems.map((m) => ({ rule: 'R20', level: 'error' as const, path: '/', message: m }))));
+      sites = new Map();
+    }
+  }
+  opts = { ...opts, sites };
   const seen = new Map<string, string>();
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.rail.yaml')).sort()) {
     const file = join(dir, f);

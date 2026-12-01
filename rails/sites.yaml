@@ -1,0 +1,5 @@
+# 站点表：每个站点写一次（代号、名称、入口地址）。rail 用 `site: <代号>` 引用，名称以"代号_"开头。
+# 用 pagerail site put / site rm 修改（会先检查引用它的 rail），见 docs/rail-spec.md 第 10 节。
+wp:
+  title: 演示 WordPress 后台
+  url: http://localhost:8080/wp-admin/

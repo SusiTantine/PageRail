@@ -1,6 +1,7 @@
 name: wp_trash_post
 description: 将指定 ID 的文章移到回收站。每次都需要用户批准；执行前会核对标题，标题不一致则停止。
 risk: destructive
+site: wp
 allowed_origins: ["http://localhost:8080"]
 auth_profile: wp_admin
 params:

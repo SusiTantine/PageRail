@@ -231,8 +231,8 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
         await page.getByRole('button', { name: 'Save' }).click({ delay: 80 });
         await page.waitForURL(/\/item\?id=/);
       });
-      const meta = { name: 'fixture_save', risk: 'write' as const, allowed_origins: [site.a] };
-      const built = buildRail(rec, { name: meta.name, risk: meta.risk });
+      const meta = { name: 'fixture_save', risk: 'write' as const, site: 'fixture', allowed_origins: [site.a] };
+      const built = buildRail(rec, { name: meta.name, risk: meta.risk, site: meta.site });
       writeBundle({
         dir: join(drafts, meta.name), meta, brief: '在夹具站点新建一条记录', recording: rec,
         baselineYaml: toYaml(built), baselineNotes: built.notes, checkCmd: 'CHECK', acceptCmd: 'ACCEPT', tryCmd: 'TRY',
@@ -298,11 +298,14 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       saveTrialResult(meta.name, { at: new Date().toISOString(), ok: run.ok, railSha256: sourceHash(good.source ?? ''), committed: run.committed, startedBy: 'agent' });
       expect(loadTrialResult(meta.name)).toMatchObject({ ok: true, committed: true, startedBy: 'agent' });
 
+      // the rails directory the rail goes into, with its site table
+      const railsDir = mkdtempSync(join(tmpdir(), 'pagerail-rails-'));
+      writeFileSync(join(railsDir, 'sites.yaml'), `fixture:\n  title: 夹具站点\n  url: ${site.a}/\n`);
       // started by the agent (no terminal): JSON on stdout, trial.json only, a repeat of the recording refused
       const draftCli = (...args: string[]): { code: number | undefined; json: unknown } => {
         const lastLine = (s: string) => JSON.parse(s.trim().split('\n').at(-1) ?? '') as unknown;
         try {
-          const stdout = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', ...args, meta.name, '--drafts', drafts], {
+          const stdout = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', ...args, meta.name, '--drafts', drafts, '--rails', railsDir], {
             env: { ...process.env, PAGERAIL_HOME: home }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
           });
           return { code: 0, json: lastLine(stdout) };
@@ -317,13 +320,12 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       expect(draftCli('try')).toEqual({ code: 2, json: { status: 'no_trial_data' } });
 
       // enabled by the agent (after the author agreed in the chat): checks again, writes rails/, reports the trial
-      const railsDir = mkdtempSync(join(tmpdir(), 'pagerail-rails-'));
-      expect(draftCli('accept', '--rails', railsDir)).toEqual({
+      expect(draftCli('accept')).toEqual({
         code: 0,
         json: { status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, trial: { ok: true, changed_since: false } },
       });
       expect(readFileSync(join(railsDir, 'fixture_save.rail.yaml'), 'utf8')).toBe(good.source);
-      expect(draftCli('accept', '--rails', railsDir)).toMatchObject({ code: 1, json: { status: 'exists' } });
+      expect(draftCli('accept')).toMatchObject({ code: 1, json: { status: 'exists' } });
 
       // an agent that adds a step nobody recorded and widens the origins
       const bad = structuredClone(doc);
@@ -341,7 +343,7 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       // the CLI wiring: exit code 1 and the same diagnostics
       let out = '';
       try {
-        execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', 'check', meta.name, '--drafts', drafts, '--no-profiles'], {
+        execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/cli/index.ts', 'draft', 'check', meta.name, '--drafts', drafts, '--rails', railsDir, '--no-profiles'], {
           env: { ...process.env, PAGERAIL_HOME: home }, encoding: 'utf8',
         });
       } catch (e) {

@@ -22,6 +22,7 @@ const railYaml = (name: string, risk: 'read' | 'write' | 'destructive' = 'destru
     name,
     description,
     risk,
+    site: 'demo',
     allowed_origins: ['http://localhost:1'],
     params: { type: 'object', required: ['title'], properties: { title: { type: 'string', maxLength: 50 } } },
     steps: [
@@ -39,6 +40,7 @@ beforeEach(() => {
   prevHome = process.env.PAGERAIL_HOME;
   process.env.PAGERAIL_HOME = mkdtempSync(join(tmpdir(), 'pagerail-home-'));
   railsDir = mkdtempSync(join(tmpdir(), 'pagerail-rails-'));
+  writeFileSync(join(railsDir, 'sites.yaml'), 'demo:\n  title: 演示站\n  url: http://localhost:1/\n');
   work = mkdtempSync(join(tmpdir(), 'pagerail-work-'));
 });
 afterEach(async () => {
@@ -86,7 +88,7 @@ describe('rail put / rm', () => {
   it('writes nothing that would not compile, and names the file after the rail', () => {
     const s = store();
     expect(putRail(railsDir, railYaml('Bad Name'), s).status).toBe('invalid');
-    expect(readdirSync(railsDir)).toEqual([]);
+    expect(readdirSync(railsDir)).toEqual(['sites.yaml']);
     expect(putRail(railsDir, railYaml('demo_x'), s)).toMatchObject({ status: 'added', file: join(railsDir, 'demo_x.rail.yaml') });
   });
 

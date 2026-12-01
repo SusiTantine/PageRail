@@ -26,6 +26,7 @@ import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, actionOf } from '../spec/types.js';
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
+import { loadSites } from '../sites.js';
 
 const RISKS = ['read', 'write', 'destructive'] as const;
 const collect = (v: string, prev: string[]) => [...prev, v];
@@ -78,10 +79,11 @@ export function registerRecordCommands(program: Command): void {
     .command('record')
     .argument('<name>', 'rail name, e.g. wp_create_draft')
     .requiredOption('--risk <risk>', 'read | write | destructive (decided by the author, never guessed)')
-    .option('--profile <profile>', 'use the session saved by `pagerail login` (sets auth_profile and the origin)')
-    .option('--origin <origin>', 'site origin (when not using --profile)')
+    .requiredOption('--site <code>', 'site from the site table (pagerail site ls); the rail name must start with "<code>_"')
+    .option('--rails <dir>', 'rails directory (its sites.yaml is the site table)', 'rails')
+    .option('--profile <profile>', 'use the session saved by `pagerail login` (sets auth_profile)')
     .option('--allow-origin <origin>', 'additional allowed origin (repeatable)', collect, [])
-    .option('--start <path>', 'path or URL to open first; becomes the first goto step', '/')
+    .option('--start <path>', "path or URL to open first; becomes the first goto step (default: the site's entry URL)")
     .option('--brief <file>', 'file with your explanation of the business and requirements (otherwise asked in the terminal)')
     .option('--drafts <dir>', 'where to write the authoring bundle', 'drafts')
     .option('--literal', 'baseline draft: keep typed values as literals instead of parameters')
@@ -90,11 +92,14 @@ export function registerRecordCommands(program: Command): void {
     .option('--no-inspector', 'do not open Playwright Inspector, the window showing the recorded steps as code. Only when the user explicitly asks for it: an agent starting the recording must not add this on its own')
     .description('record the operation once and explain it; writes an authoring bundle for your agent to turn into a rail')
     .action(async (name: string, opts: {
-      risk: string; profile?: string; origin?: string; allowOrigin: string[]; start: string; brief?: string;
+      risk: string; site: string; rails: string; profile?: string; allowOrigin: string[]; start?: string; brief?: string;
       drafts: string; literal?: boolean; force?: boolean; channel?: string; inspector: boolean;
     }) => {
       if (!/^[a-z][a-z0-9_]{2,63}$/.test(name)) throw new Error('rail 名须匹配 ^[a-z][a-z0-9_]{2,63}$');
       if (!(RISKS as readonly string[]).includes(opts.risk)) throw new Error('--risk 须为 read、write 或 destructive');
+      const site = loadSites(opts.rails).get(opts.site);
+      if (!site) throw new Error(`站点表（${opts.rails}/sites.yaml）里没有站点 "${opts.site}"：先用 pagerail site put 登记（pagerail site ls 查看已有站点）`);
+      if (!name.startsWith(`${site.code}_`)) throw new Error(`rail 名须以站点代号开头：${site.code}_…`);
       const dir = join(opts.drafts, name);
       if (existsSync(dir) && !opts.force) throw new Error(`${dir} 已存在；用 --force 覆盖`);
 
@@ -103,19 +108,19 @@ export function registerRecordCommands(program: Command): void {
       if (opts.profile) {
         if (!existsSync(paths.profileConfig(opts.profile))) {
           throw new Error(
-            `profile "${opts.profile}" 不存在，请先登录一次：pagerail login ${opts.profile} --origin <站点 origin>` +
-              '（或者不用 --profile，改用 --origin 匿名录制）',
+            `profile "${opts.profile}" 不存在，请先登录一次：pagerail login ${opts.profile} --origin ${site.origin}` +
+              '（或者不用 --profile，匿名录制）',
           );
         }
         profile = loadProfile(opts.profile);
         statePath = paths.profileState(opts.profile);
         if (!existsSync(statePath)) throw new Error(`profile "${opts.profile}" 还没有登录态，请先运行 pagerail login ${opts.profile}`);
       }
-      const originRaw = profile?.origin ?? opts.origin;
-      if (!originRaw) throw new Error('请用 --profile 或 --origin 指定站点');
-      const origin = new URL(originRaw).origin;
-      const allowed = [origin, ...opts.allowOrigin.map((o) => new URL(o).origin).filter((o) => o !== origin)];
-      const meta: DraftMeta = { name, risk: opts.risk as DraftMeta['risk'], allowed_origins: allowed, ...(opts.profile ? { auth_profile: opts.profile } : {}) };
+      const extra = [...(profile ? [profile.origin] : []), ...opts.allowOrigin].map((o) => new URL(o).origin);
+      const allowed = [...new Set([site.origin, ...extra])];
+      const meta: DraftMeta = {
+        name, risk: opts.risk as DraftMeta['risk'], site: site.code, allowed_origins: allowed, ...(opts.profile ? { auth_profile: opts.profile } : {}),
+      };
 
       const interactive = process.stdin.isTTY === true && !opts.brief;
       let brief = opts.brief ? readFileSync(opts.brief, 'utf8') : '';
@@ -135,7 +140,7 @@ export function registerRecordCommands(program: Command): void {
       console.log('  - 完成后关闭浏览器窗口，或在这里按 Ctrl+C');
       const session = await startRecording({
         allowedOrigins: allowed,
-        start: opts.start,
+        start: opts.start ?? site.url,
         ...(statePath ? { storageStatePath: statePath } : {}),
         ...(profile?.locale ? { locale: profile.locale } : {}),
         ...(opts.channel ? { channel: opts.channel } : {}),
@@ -153,7 +158,7 @@ export function registerRecordCommands(program: Command): void {
         if (more.trim()) brief = brief.trim() ? `${brief.trim()}\n\n（录制后补充）\n${more}` : more;
       }
 
-      const built = buildRail(recording, { name, risk: meta.risk, ...(opts.profile ? { authProfile: opts.profile } : {}), ...(opts.literal ? { literal: true } : {}) });
+      const built = buildRail(recording, { name, risk: meta.risk, site: site.code, ...(opts.profile ? { authProfile: opts.profile } : {}), ...(opts.literal ? { literal: true } : {}) });
       const baselineYaml = toYaml(built, ['录制器按规则推断的基线草稿，供编写 rail 的 Agent 参考；不会被直接启用。']);
       const cli = cliPrefix();
       writeBundle({
@@ -179,10 +184,13 @@ export function registerRecordCommands(program: Command): void {
     .argument('<name>', 'rail name')
     .option('--drafts <dir>', 'authoring bundles directory', 'drafts')
     .option('--baseline', "check the recorder's baseline draft instead")
+    .option('--rails <dir>', 'rails directory the rail will go into (its site table is checked)', 'rails')
     .option('--no-profiles', 'skip auth profile checks (R11)')
     .description('compile, static checks, and grounding against the recording (run by the authoring agent)')
-    .action((name: string, opts: { drafts: string; baseline?: boolean; profiles: boolean }) => {
-      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: opts.profiles ? loadAllProfiles() : null, ...(opts.baseline ? { baseline: true } : {}) });
+    .action((name: string, opts: { drafts: string; rails: string; baseline?: boolean; profiles: boolean }) => {
+      const c = checkDraft(name, {
+        draftsDir: opts.drafts, profiles: opts.profiles ? loadAllProfiles() : null, sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}),
+      });
       printDiagnostics(c);
       const errors = c.diagnostics.filter((d) => d.level === 'error').length;
       const warnings = c.diagnostics.length - errors;
@@ -195,10 +203,11 @@ export function registerRecordCommands(program: Command): void {
     .argument('<name>', 'rail name')
     .option('--drafts <dir>', 'authoring bundles directory', 'drafts')
     .option('--baseline', "try the recorder's baseline draft instead")
+    .option('--rails <dir>', 'rails directory the rail will go into (its site table is checked)', 'rails')
     .option('-p, --param <key=value>', 'trial parameter (repeatable, terminal only); otherwise trial.json or prompts', collect, [])
     .option('--channel <channel>', 'browser channel, e.g. msedge')
     .description('run the draft once with new trial data, in a visible browser where you confirm it first (it really acts on the site)')
-    .action(async (name: string, opts: { drafts: string; baseline?: boolean; param: string[]; channel?: string }) => {
+    .action(async (name: string, opts: { drafts: string; rails: string; baseline?: boolean; param: string[]; channel?: string }) => {
       // Started from the author's terminal, or by the author's agent (no terminal, JSON result on stdout).
       // Either way the trial runs in a visible browser and waits for the person to click "开始试跑" there.
       const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
@@ -208,7 +217,7 @@ export function registerRecordCommands(program: Command): void {
         process.exitCode = code;
       };
 
-      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), ...(opts.baseline ? { baseline: true } : {}) });
+      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}) });
       if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
         if (tty) printDiagnostics(c);
         say(`检查未通过，先修改 rail 再试跑（${cliPrefix()} draft check ${name} 查看详情）。`);
@@ -350,7 +359,7 @@ export function registerRecordCommands(program: Command): void {
         say(`${out} 已存在；用 --force 覆盖`);
         return finish('exists', { file: out }, 1);
       }
-      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), ...(opts.baseline ? { baseline: true } : {}) });
+      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}) });
       if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
         if (tty) printDiagnostics(c);
         say('检查未通过，不能启用。');

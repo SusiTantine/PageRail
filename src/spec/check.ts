@@ -27,6 +27,8 @@ export interface CheckOptions {
   actions?: ReadonlyMap<string, ActionInfo>;
   /** Loaded auth profiles by name, or null to skip R11 (`check --no-profiles`). */
   profiles?: ReadonlyMap<string, { origin: string }> | null;
+  /** The site table (sites.yaml); undefined skips R20 (rails compiled outside a rails directory, e.g. in tests). */
+  sites?: ReadonlyMap<string, { origin: string; title: string }>;
 }
 
 type Ctx = 'url' | 'literal' | 'css' | 'none';
@@ -361,6 +363,18 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
     if (!prof) err('R11', '/auth_profile', `找不到 auth profile "${doc.auth_profile}"（~/.pagerail/profiles/${doc.auth_profile}.yaml）`);
     else if (!origins.has(prof.origin)) {
       err('R11', '/auth_profile', `profile "${doc.auth_profile}" 的 origin "${prof.origin}" 不在 allowed_origins 中`);
+    }
+  }
+
+  // ---------- R20: site ----------
+  if (opts.sites) {
+    if (!doc.site) {
+      err('R20', '/site', `缺少 site：每个 rail 须声明所属站点（sites.yaml 中的代号），名称以"代号_"开头`);
+    } else {
+      const site = opts.sites.get(doc.site);
+      if (!site) err('R20', '/site', `站点表 sites.yaml 中没有站点 "${doc.site}"：先登记站点（pagerail site put）`);
+      else if (!origins.has(site.origin)) err('R20', '/site', `站点 "${doc.site}" 的地址 ${site.origin} 不在 allowed_origins 中`);
+      if (!doc.name.startsWith(`${doc.site}_`)) err('R20', '/name', `rail 名须以站点代号开头："${doc.site}_…"`);
     }
   }
 

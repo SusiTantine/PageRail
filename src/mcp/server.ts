@@ -10,6 +10,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@model
 import type { ValidateFunction } from 'ajv';
 import type { Gateway } from '../gateway/gateway.js';
 import { type BatchResult, type CallResult, envelopeSchema, toolOutputSchema } from '../gateway/result.js';
+import { siteLabel } from '../sites.js';
 import { type CompiledRail, runtimeAjv } from '../spec/compile.js';
 
 const version = (createRequire(import.meta.url)('../../package.json') as { version: string }).version;
@@ -20,7 +21,7 @@ export function toolFor(rail: CompiledRail): Tool {
   const { doc } = rail;
   return {
     name: doc.name,
-    description: `${doc.description}\n\n风险级别：${doc.risk}。${UNTRUSTED_NOTE}`,
+    description: `${doc.description}\n\n${rail.site ? `站点：${rail.site.title}（${siteLabel(rail.site)}）。` : ''}风险级别：${doc.risk}。${UNTRUSTED_NOTE}`,
     inputSchema: rail.inputSchema as Tool['inputSchema'],
     outputSchema: toolOutputSchema(rail.outputSchema) as Tool['outputSchema'],
     annotations: {
@@ -32,13 +33,34 @@ export function toolFor(rail: CompiledRail): Tool {
   };
 }
 
+/**
+ * Server instructions: the naming rule and the site table as of connecting. Each site's full entry URL is
+ * written here once; tool descriptions carry only a short label. Instructions are sent only at initialize,
+ * so after a hot reload the tool descriptions are what is current.
+ */
+export function serverInstructions(rails: readonly CompiledRail[]): string {
+  const sites = [...new Map(rails.flatMap((r) => (r.site ? [[r.site.code, r.site] as const] : []))).values()];
+  const lines = [
+    'PageRail：每个工具是一个固定的网页操作（rail）。工具名第一个下划线之前是站点代号，工具说明里写着它所在的站点。'
+      + '用户提到某个系统或给出链接时，按站点选择工具；不确定时先问用户。',
+  ];
+  if (sites.length) {
+    lines.push('站点（连接时的情况，之后有变化以工具说明为准）：');
+    for (const s of sites) lines.push(`- ${s.code}：${s.title} ${s.url}`);
+  }
+  return lines.join('\n');
+}
+
 export type PageRailMcpServer = Server & {
   /** Replace the tools with this set of rails and tell the client the list changed. */
   setRails(rails: readonly CompiledRail[]): Promise<void>;
 };
 
 export function createMcpServer(gateway: Gateway, rails: readonly CompiledRail[], log: (msg: string) => void = () => {}): PageRailMcpServer {
-  const server = new Server({ name: 'pagerail', version }, { capabilities: { tools: { listChanged: true } } });
+  const server = new Server(
+    { name: 'pagerail', version },
+    { capabilities: { tools: { listChanged: true } }, instructions: serverInstructions(rails) },
+  );
   let byName = new Map<string, CompiledRail>();
   let tools: Tool[] = [];
   let validators = new Map<string, ValidateFunction>();

@@ -2,7 +2,7 @@
  * Grounding check (architecture.md 4.7): a rail written by an authoring agent may only do what the author
  * actually did while recording. Pure function over the compiled rail and the authoritative recording.
  *
- *  D1  name / allowed_origins / auth_profile are fixed by the author; risk may only be raised
+ *  D1  name / site / allowed_origins / auth_profile are fixed by the author; risk may only be raised
  *  D2  every acting step maps, in order, to a recorded action of the same kind
  *  D3  its locator is one of that action's unique candidates (parameters substituted with the recorded values)
  *  D4  fill values / select options / goto URLs equal what was recorded, after substitution
@@ -25,6 +25,8 @@ export interface DraftMeta {
   risk: Risk;
   allowed_origins: string[];
   auth_profile?: string;
+  /** Site code from `record --site` (bundles recorded before the site table have none). */
+  site?: string;
 }
 
 export interface GroundingResult {
@@ -247,6 +249,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
 
   // ---- D1 fixed fields
   if (doc.name !== meta.name) err('D1', '/name', `name 必须是 "${meta.name}"`);
+  if (meta.site && doc.site !== meta.site) err('D1', '/site', `site 必须是 ${meta.site}`);
   if (JSON.stringify(doc.allowed_origins) !== JSON.stringify(meta.allowed_origins)) {
     err('D1', '/allowed_origins', `allowed_origins 由录制时的命令行决定，必须是 ${JSON.stringify(meta.allowed_origins)}`);
   }

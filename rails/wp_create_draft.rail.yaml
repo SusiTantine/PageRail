@@ -1,6 +1,7 @@
 name: wp_create_draft
 description: 在 WordPress 后台新建一篇草稿文章（只填标题），返回文章 ID。
 risk: write
+site: wp
 allowed_origins: ["http://localhost:8080"]
 auth_profile: wp_admin
 params:

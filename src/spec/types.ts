@@ -151,6 +151,9 @@ export interface RailDoc {
   name: string;
   description: string;
   risk: Risk;
+  /** Code in the site table (sites.yaml); also the name prefix (R20). */
+  site?: string;
+  /** Filled from the site when left out. */
   allowed_origins: string[];
   auth_profile?: string;
   params: ParamsSchema;

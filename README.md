@@ -118,7 +118,7 @@ Docker 运行 WordPress（英文界面 + Classic Editor），演示 rail：
 
 使用中文账号时，用一个单独的 profile 登录，例如：
 `npx tsx src/cli/index.ts login wp_zh --origin http://localhost:8080 --login-url-pattern '/wp-login\.php' --start /wp-admin/`，
-在浏览器里用 `zh_admin` 登录；之后 `record … --profile wp_zh`。这样录出的 rail 定位的是中文文字（如"添加标题""保存草稿"），只适用于中文账号。
+在浏览器里用 `zh_admin` 登录；之后 `record … --site wp --profile wp_zh`。这样录出的 rail 定位的是中文文字（如"添加标题""保存草稿"），只适用于中文账号。
 
 ## 快速上手
 
@@ -145,7 +145,8 @@ npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 # 1. 录制：先在终端讲讲这个操作，再在浏览器里做一遍
 #    旁边的 Playwright Inspector 窗口实时显示录下的步骤代码（默认打开；只有你明确要求时，Agent 才会加 --no-inspector 不打开它）
 #    按住 Alt 点击元素可把它的文字加为输出字段
-npx tsx src/cli/index.ts record wp_my_draft --risk write --profile wp_admin --start /wp-admin/post-new.php
+#    --site 指定站点表（rails/sites.yaml）里的站点，rail 名要以它的代号开头
+npx tsx src/cli/index.ts record wp_my_draft --risk write --site wp --profile wp_admin --start /wp-admin/post-new.php
 
 # 2. 让你的 Agent 阅读 drafts/wp_my_draft/AGENT.md，编写 drafts/wp_my_draft/wp_my_draft.rail.yaml，
 #    并用下面的命令检查、修改，直到没有 error
@@ -170,6 +171,8 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
 - **`draft accept`** 重新检查后把 rail 写入 `rails/`：通常由 Agent 在向你说明 rail 做什么、风险、试跑结果并得到你同意后运行；你也可以在终端里运行，审阅 rail、每一步对应的录制操作、Agent 写的理由以及试跑情况后确认。运行中的 MCP 服务会自动加载，不需要重启。
 - **修改、删除 rail**：`pagerail rail put <文件>`（新增或替换，先检查再写入）、`pagerail rail rm <名称>`、`pagerail rail ls`（查看）。旧版本自动备份；
   Agent 在得到你明确许可后可以代为运行。MCP 服务会自动加载变化，并通知 Agent 刷新工具列表。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
+- **站点表**：`rails/sites.yaml` 给每个网站起一个短代号，写一次名称和入口地址；rail 用 `site:` 引用它，名称以代号开头（如 `wp_create_draft`）。
+  Agent 据此知道每个工具用在哪个网站，长地址也只占一次上下文。用 `pagerail site ls / put / rm` 查看和修改，同样需要你的许可。
 
 规则详见 [架构设计 4.6–4.7](docs/architecture.md#46-recorder)。
 

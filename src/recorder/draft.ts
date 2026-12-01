@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Diagnostic } from '../spec/check.js';
+import type { Site } from '../sites.js';
 import { type CompiledRail, RailCompileError, compileRailSource } from '../spec/compile.js';
 import { type DraftRecord, draftRailFile, loadDraftRecord } from './bundle.js';
 import { type GroundingResult, checkGrounding } from './ground.js';
@@ -20,6 +21,8 @@ export interface DraftCheck {
 export interface DraftCheckOptions {
   draftsDir: string;
   profiles: ReadonlyMap<string, { origin: string }> | null;
+  /** The site table of the rails directory the rail will go into (R20); undefined skips the site checks. */
+  sites?: ReadonlyMap<string, Site>;
   /** Check baseline.rail.yaml (the recorder's own draft) instead of the agent's file. */
   baseline?: boolean;
   /** Use this record instead of loading it from PAGERAIL_HOME (tests). */
@@ -38,7 +41,7 @@ export function checkDraft(name: string, opts: DraftCheckOptions): DraftCheck {
   out.source = readFileSync(file, 'utf8');
   try {
     // compile under the final file name, so R1 (file name = rail name) applies to the baseline too
-    out.rail = compileRailSource(out.source, { file: draftRailFile(dir, name), profiles: opts.profiles });
+    out.rail = compileRailSource(out.source, { file: draftRailFile(dir, name), profiles: opts.profiles, ...(opts.sites ? { sites: opts.sites } : {}) });
   } catch (e) {
     if (!(e instanceof RailCompileError)) throw e;
     out.diagnostics.push(...e.diagnostics);

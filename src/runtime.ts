@@ -51,7 +51,10 @@ export function openStore(owner = processOwnerId()): Store {
   return new Store(openDb(paths.stateDb()), owner);
 }
 
-/** Content hash of each rail's file, by rail name: what decides whether a rail changed. */
+/**
+ * Content hash of each rail's file and its site entry, by rail name: what decides whether a rail changed
+ * (a site moving to another address changes where the rail operates).
+ */
 function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
   return new Map(rails.map((r) => {
     let source = '';
@@ -60,7 +63,7 @@ function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
     } catch {
       /* removed meanwhile: hash of nothing, a later reload sees it gone */
     }
-    return [r.doc.name, createHash('sha256').update(source).digest('hex')];
+    return [r.doc.name, createHash('sha256').update(source).update(JSON.stringify(r.site ?? null)).digest('hex')];
   }));
 }
 

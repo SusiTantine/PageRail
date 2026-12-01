@@ -12,10 +12,11 @@ MCP 工具的名称、描述、输入 schema、输出 schema、执行步骤、�
 | 字段 | 必填 | 类型 | 说明 |
 |---|---|---|---|
 | `spec_version` | 否 | `1` | rail 文件格式的版本，默认 1 |
-| `name` | 是 | string | `^[a-z][a-z0-9_]{2,63}$`，即 MCP tool 名 |
+| `name` | 是 | string | `^[a-z][a-z0-9_]{2,63}$`，即 MCP tool 名；以站点代号加 `_` 开头（R20） |
 | `description` | 是 | string ≤ 500 | 给 Agent 看的说明（作者撰写，可信） |
 | `risk` | 是 | `read` \| `write` \| `destructive` | 风险级别，决定审批与幂等策略 |
-| `allowed_origins` | 是 | string[] ≥ 1 | 纯 origin（`scheme://host[:port]`），浏览器只能访问这些 |
+| `site` | 是¹ | string | 所属站点：站点表 `sites.yaml` 中的代号（第 10 节） |
+| `allowed_origins` | 否² | string[] ≥ 1 | 纯 origin（`scheme://host[:port]`），浏览器只能访问这些；须包含站点的地址 |
 | `auth_profile` | 否 | string | 登录态名称，对应 `~/.pagerail/profiles/<name>.yaml`；不填则匿名访问 |
 | `params` | 是 | 受限的 JSON Schema | 见 1.1 |
 | `idempotency` | 否 | object | 见第 6 节；仅 write / destructive 生效 |
@@ -23,6 +24,9 @@ MCP 工具的名称、描述、输入 schema、输出 schema、执行步骤、�
 | `timeouts` | 否 | `{ step: duration, call: duration }` | 默认 `10s` / `120s` |
 | `steps` | 是 | Step[] ≥ 1 | 见第 3 节 |
 | `output` | 否 | map<字段名, Extractor> | 见第 5 节；不填则成功时 `data = {}` |
+
+¹ rails 目录中的 rail 必须声明（R20）；单独编译、不带站点表时不检查。
+² 不写时取站点地址的 origin；只有需要额外的来源（如单点登录的域名）时才写，写了就要列全。
 
 `duration` 格式：`^\d+(ms|s|m|h)$`，例如 `500ms`、`10s`、`10m`。
 
@@ -432,6 +436,7 @@ idempotency:
 | R17 | E | `number` 类型参数不能用于模板 |
 | R18 | E | `dialog` 只能用于有动作的步骤，不能用于 `assert` / `wait_for` |
 | R19 | E | `upload` 不能用于 read rail；所在步骤须为 commit 步骤或位于第一个 commit 步骤之后；`files` 中的字面量部分不能包含路径 |
+| R20 | E | 声明了 `site`，且站点表中有这个代号；`name` 以"代号_"开头；站点地址的 origin 在 `allowed_origins` 内；站点表本身格式正确（第 10 节） |
 
 所有正则在运行时同样以 `u` 标志编译。
 
@@ -447,14 +452,41 @@ login_url_pattern: "/wp-login\\.php"   # 任何一步之后命中即 AUTH_EXPIRE
 
 `wp_admin.state.json` 由 `pagerail login wp_admin` 生成，不手写、不入库（`.gitignore`）。
 
-## 10. 完整示例（WordPress，英文界面 + Classic Editor）
+## 10. 站点表
 
-### 10.1 `wp_search_posts`（read）
+rails 目录中的 `sites.yaml` 登记 rail 所在的网站。每个站点只写一次，rail 用 `site: <代号>` 引用：
+
+```yaml
+wp:
+  title: 演示 WordPress 后台            # 人们对这个网站的叫法，1–40 字
+  url: http://localhost:8080/wp-admin/  # 入口地址，可以带路径和查询参数
+hr:
+  title: 人事系统
+  url: https://oa.example.com/portal/hr/index.html
+```
+
+- **代号**：`^[a-z][a-z0-9]{1,15}$`，只含小写字母和数字，**不含下划线**，这样 rail 名中第一个 `_` 之前就是代号，读起来没有歧义。
+- **它用来做什么**：
+  - Agent 选工具：工具说明末尾写着站点名称和一个简短标签（主机名加路径，不含查询参数，最多 40 字符），完整地址只在 MCP 服务说明（`instructions`）里出现一次；
+  - rail 的 `allowed_origins` 默认取站点地址；
+  - 录制时 `--site` 决定录制的网站、起始页面和 rail 名前缀。
+- **与登录 profile 分开**：站点表随 rail 一起分享和版本管理；登录 profile（第 9 节）属于每个人自己的电脑，不随 rail 分享。
+- **修改**：用 `pagerail site put <代号> --title … --url …` / `pagerail site rm <代号>`，不要直接改文件（architecture.md 4.5）：
+  - 修改前会用新表检查所有引用该站点的 rail，有 rail 不再通过检查就拒绝修改；
+  - 有 rail 引用的站点不能删除；
+  - 旧的站点表备份到 `~/.pagerail/rail-history/`；
+  - 站点地址变化时，该站点各 rail 的 pending / approved 审批作废。
+- **热重载**：站点表变化与 rail 文件变化一样触发热重载；地址变了的站点，其 rail 视为已修改。
+
+## 11. 完整示例（WordPress，英文界面 + Classic Editor）
+
+### 11.1 `wp_search_posts`（read）
 
 ```yaml
 name: wp_search_posts
 description: 在 WordPress 后台按关键词搜索文章，返回当前页最多 20 条结果的 ID 和标题。
 risk: read
+site: wp
 allowed_origins: ["http://localhost:8080"]
 auth_profile: wp_admin
 params:
@@ -477,12 +509,13 @@ output:
       title: { from: text, locator: { css: "a.row-title" }, type: string, maxLength: 200 }
 ```
 
-### 10.2 `wp_create_draft`（write）
+### 11.2 `wp_create_draft`（write）
 
 ```yaml
 name: wp_create_draft
 description: 在 WordPress 后台新建一篇草稿文章（只填标题），返回文章 ID。
 risk: write
+site: wp
 allowed_origins: ["http://localhost:8080"]
 auth_profile: wp_admin
 params:
@@ -513,12 +546,13 @@ output:
   post_id: { from: url, capture: "post=(\\d+)", type: integer }
 ```
 
-### 10.3 `wp_trash_post`（destructive）
+### 11.3 `wp_trash_post`（destructive）
 
 ```yaml
 name: wp_trash_post
 description: 将指定 ID 的文章移到回收站。每次都需要用户批准；执行前会核对标题，标题不一致则停止。
 risk: destructive
+site: wp
 allowed_origins: ["http://localhost:8080"]
 auth_profile: wp_admin
 params:

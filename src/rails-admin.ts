@@ -1,5 +1,5 @@
 /**
- * Adding, replacing and removing rails in the rails directory (architecture.md 4.5).
+ * Adding, replacing and removing rails, and the entries of the site table, in the rails directory (architecture.md 4.5).
  *
  * Used by `pagerail rail put` / `rail rm` and by `pagerail draft accept`. A rail is only written after it
  * compiles and passes the static checks, always as `<name>.rail.yaml` (R1), so it replaces exactly the rail
@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { paths } from './paths.js';
 import { loadAllProfiles } from './profiles.js';
+import { type Site, SITES_FILE, SiteTableError, checkSite, editSitesSource, loadSites, sitesFile, writeSitesSource } from './sites.js';
 import { type CompiledRail, RailCompileError, compileRailDir, compileRailSource, formatDiagnostic } from './spec/compile.js';
 import type { Store } from './store/store.js';
 
@@ -22,12 +23,21 @@ export type RemoveResult =
   | { status: 'removed'; rail: string; backup: string; expired_approvals: number }
   | { status: 'not_found'; rail: string };
 
+export type SitePutResult =
+  | { status: 'added' | 'replaced' | 'unchanged'; site: Site; rails: string[]; backup?: string; expired_approvals: number }
+  | { status: 'invalid'; errors: string[] };
+
+export type SiteRemoveResult =
+  | { status: 'removed'; site: string; backup: string }
+  | { status: 'in_use'; site: string; rails: string[] }
+  | { status: 'not_found'; site: string };
+
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
-function backup(file: string, name: string): string {
+function backup(file: string, name: string, ext = '.rail.yaml'): string {
   const dir = paths.railHistoryDir();
   mkdirSync(dir, { recursive: true });
-  const to = join(dir, `${name}.${stamp()}.rail.yaml`);
+  const to = join(dir, `${name}.${stamp()}${ext}`);
   writeFileSync(to, readFileSync(file));
   return to;
 }
@@ -44,8 +54,9 @@ export function putRail(railsDir: string, source: string, store: Store): PutResu
   let rail: CompiledRail;
   try {
     // no file name: it is written as <name>.rail.yaml whatever file it came from
-    rail = compileRailSource(source, { profiles: loadAllProfiles() });
+    rail = compileRailSource(source, { profiles: loadAllProfiles(), sites: loadSites(railsDir) });
   } catch (e) {
+    if (e instanceof SiteTableError) return { status: 'invalid', errors: e.problems.map((m) => `${SITES_FILE}: ${m}`) };
     if (e instanceof RailCompileError) return { status: 'invalid', errors: e.diagnostics.filter((d) => d.level === 'error').map((d) => formatDiagnostic(d).trim()) };
     throw e;
   }
@@ -65,6 +76,56 @@ export function putRail(railsDir: string, source: string, store: Store): PutResu
   renameSync(tmp, target);
   const expired = existed ? store.expireApprovalsForRail(name, Date.now()) : 0;
   return { status: existed ? 'replaced' : 'added', ...base, ...(saved ? { backup: saved } : {}), expired_approvals: expired };
+}
+
+/**
+ * Add a site, or change its name or address. Refused when a rail of this site would no longer compile
+ * (e.g. the new address is not among its allowed_origins). Approvals of the site's rails expire on a change
+ * of address: they were given for operations on the old one.
+ */
+export function putSite(railsDir: string, code: string, entry: { title: string; url: string }, store: Store): SitePutResult {
+  const checked = checkSite(code, entry);
+  if (Array.isArray(checked)) return { status: 'invalid', errors: checked };
+  let current: Map<string, Site>;
+  try {
+    current = loadSites(railsDir);
+  } catch (e) {
+    if (e instanceof SiteTableError) return { status: 'invalid', errors: e.problems.map((m) => `${SITES_FILE}: ${m}`) };
+    throw e;
+  }
+  const prev = current.get(code);
+  const before = existsSync(railsDir) ? compileRailDir(railsDir, { profiles: loadAllProfiles(), sites: current }) : { rails: [], failures: [] };
+  const rails = before.rails.filter((r) => r.doc.site === code).map((r) => r.doc.name);
+  if (prev && prev.title === checked.title && prev.url === checked.url) return { status: 'unchanged', site: checked, rails, expired_approvals: 0 };
+
+  const next = new Map(current).set(code, checked);
+  const after = existsSync(railsDir) ? compileRailDir(railsDir, { profiles: loadAllProfiles(), sites: next }) : { rails: [], failures: [] };
+  const ok = new Set(after.rails.map((r) => r.doc.name));
+  const broken = before.rails.filter((r) => !ok.has(r.doc.name));
+  if (broken.length) {
+    const why = after.failures.flatMap((f) => f.diagnostics.filter((d) => d.level === 'error').map((d) => `${f.file ?? ''}${formatDiagnostic(d)}`.trim()));
+    return { status: 'invalid', errors: [`修改后这些 rail 无法通过检查：${broken.map((r) => r.doc.name).join('、')}`, ...why] };
+  }
+
+  const file = sitesFile(railsDir);
+  const src = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const saved = src ? backup(file, 'sites', '.yaml') : undefined;
+  writeSitesSource(railsDir, editSitesSource(src, code, { title: checked.title, url: checked.url }));
+  let expired = 0;
+  if (prev && prev.url !== checked.url) for (const r of rails) expired += store.expireApprovalsForRail(r, Date.now());
+  return { status: prev ? 'replaced' : 'added', site: checked, rails, ...(saved ? { backup: saved } : {}), expired_approvals: expired };
+}
+
+/** Remove a site that no rail uses any more. */
+export function removeSite(railsDir: string, code: string): SiteRemoveResult {
+  const file = sitesFile(railsDir);
+  const sites = loadSites(railsDir);
+  if (!sites.has(code)) return { status: 'not_found', site: code };
+  const users = !existsSync(railsDir) ? [] : compileRailDir(railsDir, { profiles: loadAllProfiles(), sites }).rails.filter((r) => r.doc.site === code).map((r) => r.doc.name);
+  if (users.length) return { status: 'in_use', site: code, rails: users };
+  const saved = backup(file, 'sites', '.yaml');
+  writeSitesSource(railsDir, editSitesSource(readFileSync(file, 'utf8'), code, null));
+  return { status: 'removed', site: code, backup: saved };
 }
 
 /** Remove a rail (its file is kept in the history directory). */

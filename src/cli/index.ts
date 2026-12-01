@@ -13,7 +13,8 @@ import { normalizeApprovalId } from '../gateway/ids.js';
 import { createMcpServer } from '../mcp/server.js';
 import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
-import { putRail, removeRail } from '../rails-admin.js';
+import { putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
+import { findSite, loadSites } from '../sites.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
 import { registerRecordCommands } from './record-commands.js';
@@ -273,14 +274,16 @@ const rail = program.command('rail').description('list, add / replace and remove
 rail
   .command('ls')
   .option('--rails <dir>', 'rails directory', 'rails')
+  .option('--site <code>', 'only the rails of this site')
   .description('list the rails as JSON')
-  .action((opts: { rails: string }) => {
+  .action((opts: { rails: string; site?: string }) => {
     const { rails, failures } = existsSync(opts.rails) ? compileRailDir(opts.rails, { profiles: loadAllProfiles() }) : { rails: [], failures: [] };
     console.log(JSON.stringify({
-      rails: rails.map((r) => ({
+      rails: rails.filter((r) => !opts.site || r.doc.site === opts.site).map((r) => ({
         name: r.doc.name,
         description: r.doc.description,
         risk: r.doc.risk,
+        site: r.doc.site ?? null,
         params: r.doc.params.properties,
         required: r.doc.params.required ?? [],
         ...(r.doc.auth_profile ? { auth_profile: r.doc.auth_profile } : {}),
@@ -320,6 +323,53 @@ rail
     } finally {
       store.db.close();
     }
+  });
+
+// ---------------------------------------------------------------- site
+const site = program.command('site').description('the site table (sites.yaml in the rails directory): list, add / change and remove sites');
+
+site
+  .command('ls')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .option('--url <url>', 'only the site this URL belongs to (e.g. a link the user pasted)')
+  .description('list the sites as JSON, with the rails of each')
+  .action((opts: { rails: string; url?: string }) => {
+    const sites = loadSites(opts.rails);
+    const { rails } = existsSync(opts.rails) ? compileRailDir(opts.rails, { profiles: loadAllProfiles(), sites }) : { rails: [] };
+    const match = opts.url ? findSite(sites, opts.url) : undefined;
+    const list = opts.url ? (match ? [match] : []) : [...sites.values()];
+    console.log(JSON.stringify({
+      sites: list.map((s) => ({ code: s.code, title: s.title, url: s.url, rails: rails.filter((r) => r.doc.site === s.code).map((r) => r.doc.name) })),
+    }));
+  });
+
+site
+  .command('put')
+  .argument('<code>', 'site code: lowercase letters and digits, also the name prefix of its rails (e.g. wp)')
+  .requiredOption('--title <title>', 'name of the site, as people call it')
+  .requiredOption('--url <url>', 'entry URL of the site')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .description("add a site, or change its name or address (refused when one of its rails would no longer pass the checks)")
+  .action((code: string, opts: { title: string; url: string; rails: string }) => {
+    const store = openStore();
+    try {
+      const r = putSite(opts.rails, code, { title: opts.title, url: opts.url }, store);
+      console.log(JSON.stringify(r));
+      process.exitCode = r.status === 'invalid' ? 1 : 0;
+    } finally {
+      store.db.close();
+    }
+  });
+
+site
+  .command('rm')
+  .argument('<code>', 'site code')
+  .option('--rails <dir>', 'rails directory', 'rails')
+  .description('remove a site that no rail uses; the previous table is kept in the history')
+  .action((code: string, opts: { rails: string }) => {
+    const r = removeSite(opts.rails, code);
+    console.log(JSON.stringify(r));
+    process.exitCode = r.status === 'removed' ? 0 : 1;
   });
 
 // ---------------------------------------------------------------- login

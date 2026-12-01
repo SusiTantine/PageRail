@@ -138,7 +138,8 @@ Agent            MCP/Gateway                  Store                审批窗口
 3. 静态检查（规则 R1–R17，见 rail-spec.md 第 8 节），区分 error 与 warning；有 error 拒绝加载。
 4. 生成：
    - **服务端参数 schema**：作者的 `params` + 编译器自动追加的约束（rail-spec.md 1.1），用于 ajv 校验；
-   - **对外发布的 inputSchema**：作者的 `params` + 保留参数 `_approval_id`，**不含**自动追加的 Unicode 属性正则（部分 MCP 宿主用不支持 `\p{…}` 的正则引擎校验 schema）；
+   - **对外发布的 inputSchema**：作者的 `params` + 保留参数 `_approval_id`、`_items`（批量调用，4.2(7)），**不含**自动追加的 Unicode 属性正则（部分 MCP 宿主用不支持 `\p{…}` 的正则引擎校验 schema）。
+     根对象不列 `required`（批量调用只传 `_items`），必填参数写在根对象的 `description` 里；
    - **outputSchema**：由 `output` 推导出的数据 schema（含 `<字段>_truncated`），嵌入统一返回信封（第 5 节）；
    - 预编译的 ajv 校验函数。
 
@@ -268,6 +269,22 @@ Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超
 
 `x-sensitive: true` 的参数在审计日志中记为 `"***"`。
 
+**(7) 批量调用**：同一个 rail、多组参数，一次调用按顺序执行（`src/gateway/batch.ts`）。每一项都是一次普通调用，
+校验、频率限制、审批、幂等、审计都照常，各有自己的 `call_id`。批量只额外做这几件事：
+
+| 情况 | 处理 |
+|---|---|
+| 开始前 | 逐项检查参数（含 `_approval_id` 格式、上传文件）；有一项不合格则整批不执行，返回不合格各项的 `INVALID_PARAMS` |
+| `RATE_LIMITED` | 等 `retry_after_s` 后重试同一项（没有执行过，安全） |
+| `BUSY` | 每 2 秒重试同一项，30 次后整批停下 |
+| `PENDING_APPROVAL`、其他 `REJECTED` | 记下，继续下一项 |
+| `FAILED`（含 `AUTH_EXPIRED`）或 `side_effect: unknown` | 整批停下，后面的项不执行：页面可能已变化、需要登录，或需要人工核实 |
+| 客户端取消 | 当前项按单次调用的取消规则处理，后面的项不执行 |
+
+- 进度通知按项计：`progress` = 已完成项数 + 当前项已完成步骤的比例，`total` = 项数。
+- 一次最多 200 项；`_items` 与其他参数同时出现时整批拒绝。
+- 返回批量结果（第 5 节）。批量调用不设整体时限，执行时间取决于客户端等待多久；中途停下的，Agent 只重新提交没完成的项。
+
 ### 4.3 Executor
 
 ```ts
@@ -380,6 +397,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
   - `inputSchema` = 对外发布的 inputSchema（4.1）；`outputSchema` = 返回信封 schema；
   - `annotations`：`readOnlyHint`（仅 read 为 true）；`destructiveHint`（destructive 为 true，write **显式设为 false**，因为该字段默认值为 true）；`idempotentHint: false`；`openWorldHint: true`（工具会访问外部网站）。
 - 返回：`structuredContent` = 返回信封；`content` = 同一信封的 JSON 文本（兼容不读 structuredContent 的客户端）；非 `SUCCEEDED` 时 `isError: true`。
+  参数是 `_items` 时交给批量调用（4.2(7)），返回批量结果，只有整批中途停下（`batch.stopped` 非空）时 `isError: true`；`outputSchema` 是两种结果的 `anyOf`。
   低层 `Server` 不校验输出，返回前由 PageRail 自己按信封 schema 校验 `structuredContent`。
 - **不暴露**审批、配置、rail 管理类的 tool；不暴露 resources / prompts。待审批项的统一审阅用命令 `pagerail review`（4.2(4)），rail 的增删改用 `pagerail rail`（4.5）。
 - **热重载**：服务声明 `tools.listChanged`，并监听 rails 目录。目录变化后约 1 秒重新编译整个目录：全部通过才切换 Gateway 与工具列表，
@@ -579,6 +597,22 @@ interface CallResult {
 ```
 
 `message` 由 PageRail 按模板生成，只包含错误码说明、步骤序号和 rail 中定义的文本，**绝不包含页面文本或参数原值**。
+
+批量调用（4.2(7)）返回：
+
+```ts
+interface BatchResult {
+  ok: boolean;                                   // 全部 SUCCEEDED
+  rail: string;
+  batch: {
+    total: number; succeeded: number; pending_approval: number; rejected: number; failed: number; not_run: number;
+    stopped: { index: number | null; code: ErrorCode; message: string } | null;  // 中途停下的位置与原因；null 表示没有停下
+    message: string;                             // 汇总与下一步建议
+  };
+  results: Array<CallResult & { index: number }>; // 检查或执行过的各项，index 是在 _items 中的位置
+  trust: { data: 'untrusted_page_content' };
+}
+```
 
 | 错误码 | status | 含义 | 建议 Agent 行为 |
 |---|---|---|---|

@@ -401,3 +401,100 @@ describe('uploads', () => {
     }
   });
 });
+
+describe('batch calls (_items)', () => {
+  const batch = (gw: Gateway, rail: string, items: unknown, extra: { signal?: AbortSignal; otherArgs?: string[]; onProgress?: (d: number, t: number) => void } = {}) =>
+    gw.callBatch({ rail, items, origin: 'cli', ...extra });
+
+  it('runs every item in order as an ordinary call, with progress', async () => {
+    const { gw, exec, store } = setup();
+    const progress: number[] = [];
+    const r = await batch(gw, 'demo_create', [{ title: 'b1' }, { title: 'b2' }, { title: 'b3' }], { onProgress: (d) => progress.push(d) });
+    expect(r.ok).toBe(true);
+    expect(r.batch).toMatchObject({ total: 3, succeeded: 3, pending_approval: 0, failed: 0, not_run: 0, stopped: null });
+    expect(r.results.map((x) => [x.index, x.status, x.side_effect])).toEqual([[0, 'SUCCEEDED', 'committed'], [1, 'SUCCEEDED', 'committed'], [2, 'SUCCEEDED', 'committed']]);
+    expect(exec.runs).toHaveLength(3);
+    for (const x of r.results) expect(store.getCall(x.call_id)?.state).toBe('succeeded');
+    expect(progress.at(-1)).toBe(3);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b)); // never goes backwards
+  });
+
+  it('checks all items first: one bad row and nothing runs', async () => {
+    const { gw, exec } = setup();
+    const r = await batch(gw, 'demo_create', [{ title: 'ok' }, { title: 7 }, 'x', { title: 'ok2', _approval_id: 'bad' }]);
+    expect(exec.runs).toHaveLength(0);
+    expect(r.ok).toBe(false);
+    expect(r.batch).toMatchObject({ total: 4, rejected: 3, not_run: 1, stopped: { index: null, code: 'INVALID_PARAMS' } });
+    expect(r.results.map((x) => x.index)).toEqual([1, 2, 3]);
+    expect(r.batch.stopped?.message).toContain('第 2、3、4 项');
+  });
+
+  it('refuses empty, oversized, mixed-in arguments and unknown rails without running anything', async () => {
+    const { gw, exec } = setup();
+    expect((await batch(gw, 'demo_create', [])).batch.stopped?.code).toBe('INVALID_PARAMS');
+    expect((await batch(gw, 'demo_create', 'nope')).batch.stopped?.code).toBe('INVALID_PARAMS');
+    expect((await batch(gw, 'demo_create', Array.from({ length: 201 }, (_, i) => ({ title: `t${i}` })))).batch.stopped?.message).toContain('200');
+    expect((await batch(gw, 'demo_create', [{ title: 'a' }], { otherArgs: ['title'] })).batch.stopped?.message).toContain('title');
+    expect((await batch(gw, 'nope', [{ title: 'a' }])).batch.stopped?.message).toContain('unknown rail');
+    expect(exec.runs).toHaveLength(0);
+  });
+
+  it('records approvals and carries on; approved items go through in a later batch with _approval_id', async () => {
+    const { gw, exec, approve } = setup();
+    const r = await batch(gw, 'demo_create', [{ title: 'dup' }, { title: 'dup' }, { title: 'other' }]);
+    expect(r.results.map((x) => x.status)).toEqual(['SUCCEEDED', 'PENDING_APPROVAL', 'SUCCEEDED']);
+    expect(r.batch).toMatchObject({ succeeded: 2, pending_approval: 1, stopped: null });
+    expect(r.batch.message).toContain('_approval_id');
+
+    const del = await batch(gw, 'demo_delete', [{ title: 'x' }, { title: 'y' }]);
+    expect(del.batch).toMatchObject({ pending_approval: 2, stopped: null });
+    expect(exec.runs).toHaveLength(2);
+
+    const ids = [r.results[1]!.approval!.id, del.results[1]!.approval!.id];
+    ids.forEach(approve);
+    const retryCreate = await batch(gw, 'demo_create', [{ title: 'dup', _approval_id: ids[0] }]);
+    const retryDelete = await batch(gw, 'demo_delete', [{ title: 'y', _approval_id: ids[1] }]);
+    expect(retryCreate.ok && retryDelete.ok).toBe(true);
+    expect(exec.runs).toHaveLength(4);
+  });
+
+  it('stops at a failure, and at a result that may have taken effect', async () => {
+    const { gw, exec } = setup();
+    exec.behavior = async (input, ctl) => {
+      const title = (input.params as { title: string }).title;
+      if (title === 'boom') return { ok: false, error: { code: 'LOCATOR_NOT_FOUND', detail: 'step 1: not found', step: 1 }, committed: false, stepsDone: 1, blockedRequests: [] };
+      if (title === 'half') {
+        ctl.onCommitting();
+        return { ok: false, error: { code: 'ASSERTION_FAILED', detail: 'step 2: no response', step: 2 }, committed: true, stepsDone: 2, blockedRequests: [] };
+      }
+      ctl.onCommitting();
+      return { ok: true, data: {}, committed: true, stepsDone: 2, blockedRequests: [] };
+    };
+    const failed = await batch(gw, 'demo_create', [{ title: 'f1' }, { title: 'boom' }, { title: 'f3' }]);
+    expect(failed.batch).toMatchObject({ succeeded: 1, failed: 1, not_run: 1, stopped: { index: 1, code: 'LOCATOR_NOT_FOUND' } });
+    const unknown = await batch(gw, 'demo_create', [{ title: 'half' }, { title: 'u2' }]);
+    expect(unknown.results[0]).toMatchObject({ side_effect: 'unknown' });
+    expect(unknown.batch).toMatchObject({ not_run: 1, stopped: { index: 0, code: 'ASSERTION_FAILED' } });
+    expect(unknown.batch.stopped?.message).toContain('核实');
+    expect(exec.runs).toHaveLength(3);
+  });
+
+  it('waits out rate limits instead of failing the item', async () => {
+    const { gw, exec } = setup({ globalRate: { max: 2, perMs: 1_000 } });
+    const t0 = Date.now();
+    const r = await batch(gw, 'demo_read', [{ title: 'a' }, { title: 'b' }, { title: 'c' }]);
+    expect(r.ok).toBe(true);
+    expect(exec.runs).toHaveLength(3);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+  });
+
+  it('stops when the client cancels', async () => {
+    const { gw, exec } = setup();
+    exec.delayMs = 150;
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 50);
+    const r = await batch(gw, 'demo_read', [{ title: 'a' }, { title: 'b' }, { title: 'c' }], { signal: ac.signal });
+    expect(r.batch).toMatchObject({ succeeded: 1, not_run: 2, stopped: { index: 1, code: 'CANCELLED' } });
+    expect(exec.runs).toHaveLength(1);
+  });
+});

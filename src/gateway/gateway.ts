@@ -14,7 +14,8 @@ import type { ApprovalReason, ApprovalRow, CallRow, CallState } from '../store/d
 import type { Store } from '../store/store.js';
 import { type AuditLog, redact } from './audit.js';
 import { canonicalJson, newApprovalId, newCallId, normalizeApprovalId, sha256 } from './ids.js';
-import type { CallResult, CallStatus, SideEffect } from './result.js';
+import { type BatchRequest, runBatch } from './batch.js';
+import type { BatchResult, CallResult, CallStatus, SideEffect } from './result.js';
 
 export interface RailExecutor {
   run(input: ExecInput, ctl: ExecControl): Promise<ExecResult>;
@@ -98,6 +99,18 @@ export class Gateway {
    */
   setRails(rails: ReadonlyMap<string, CompiledRail>): void {
     this.rails = rails;
+  }
+
+  /** Many parameter sets for one rail, one ordinary call each (batch.ts). */
+  callBatch(req: BatchRequest): Promise<BatchResult> {
+    const rail = this.rails.get(req.rail);
+    return runBatch(req, {
+      rail,
+      approvalReview: Boolean(this.opts.approvalReview),
+      call: (params, onProgress) => this.call({
+        rail: req.rail, params, origin: req.origin, onProgress, ...(req.signal ? { signal: req.signal } : {}),
+      }),
+    });
   }
 
   close(): void {

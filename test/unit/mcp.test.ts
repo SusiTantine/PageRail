@@ -100,6 +100,32 @@ describe('tools/call', () => {
     expect(progress).toEqual([1]);
   });
 
+  it('runs a batch with _items and returns per-item envelopes (validated by the SDK client)', async () => {
+    const progress: number[] = [];
+    const r = await client.callTool({ name: 'demo_read', arguments: { _items: [{ title: 'b1' }, { title: 'b2' }] } }, undefined, {
+      onprogress: (p) => progress.push(p.progress),
+    });
+    expect(r.isError).toBe(false);
+    expect(r.structuredContent).toMatchObject({
+      ok: true,
+      batch: { total: 2, succeeded: 2, stopped: null },
+      results: [{ index: 0, status: 'SUCCEEDED', data: { id: 7 } }, { index: 1, status: 'SUCCEEDED' }],
+    });
+    expect(progress.at(-1)).toBe(2);
+
+    const mixed = await client.callTool({ name: 'demo_read', arguments: { title: 'x', _items: [{ title: 'b1' }] } });
+    expect(mixed.isError).toBe(true);
+    expect(mixed.structuredContent).toMatchObject({ batch: { stopped: { code: 'INVALID_PARAMS' } } });
+  });
+
+  it('publishes _items, with the required params named in the schema description', async () => {
+    const { tools } = await client.listTools();
+    const schema = tools.find((t) => t.name === 'demo_create')?.inputSchema as Record<string, unknown>;
+    expect(schema.properties).toHaveProperty('_items');
+    expect(schema.required).toBeUndefined();
+    expect(schema.description).toContain('必填：title');
+  });
+
   it('rejects invalid arguments and unknown tools', async () => {
     const bad = await client.callTool({ name: 'demo_read', arguments: { title: 42 } });
     expect(bad.structuredContent).toMatchObject({ status: 'REJECTED', error: { code: 'INVALID_PARAMS' } });

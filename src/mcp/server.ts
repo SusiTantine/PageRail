@@ -9,7 +9,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ValidateFunction } from 'ajv';
 import type { Gateway } from '../gateway/gateway.js';
-import { type CallResult, envelopeSchema } from '../gateway/result.js';
+import { type BatchResult, type CallResult, envelopeSchema, toolOutputSchema } from '../gateway/result.js';
 import { type CompiledRail, runtimeAjv } from '../spec/compile.js';
 
 const version = (createRequire(import.meta.url)('../../package.json') as { version: string }).version;
@@ -22,7 +22,7 @@ export function toolFor(rail: CompiledRail): Tool {
     name: doc.name,
     description: `${doc.description}\n\n风险级别：${doc.risk}。${UNTRUSTED_NOTE}`,
     inputSchema: rail.inputSchema as Tool['inputSchema'],
-    outputSchema: envelopeSchema(rail.outputSchema) as Tool['outputSchema'],
+    outputSchema: toolOutputSchema(rail.outputSchema) as Tool['outputSchema'],
     annotations: {
       readOnlyHint: doc.risk === 'read',
       destructiveHint: doc.risk === 'destructive', // explicit false for write: the spec default is true
@@ -57,35 +57,50 @@ export function createMcpServer(gateway: Gateway, rails: readonly CompiledRail[]
       return { isError: true, content: [{ type: 'text', text: `unknown tool "${name}"` }] };
     }
     const progressToken = req.params._meta?.progressToken;
-    let result: CallResult = await gateway.call({
-      rail: name,
-      params: req.params.arguments ?? {},
-      origin: 'mcp',
-      signal: extra.signal,
-      ...(progressToken !== undefined
-        ? {
-            onProgress: (progress: number, total: number) => {
-              extra
-                .sendNotification({ method: 'notifications/progress', params: { progressToken, progress, total } })
-                .catch(() => {});
-            },
-          }
-        : {}),
-    });
-
-    // The low-level Server does not validate output: check the envelope ourselves.
+    const progress = progressToken !== undefined
+      ? {
+          onProgress: (p: number, total: number) => {
+            extra
+              .sendNotification({ method: 'notifications/progress', params: { progressToken, progress: p, total } })
+              .catch(() => {});
+          },
+        }
+      : {};
+    const args = req.params.arguments ?? {};
     const validate = validators.get(name);
-    if (validate && !validate(result as unknown)) {
+    // The low-level Server does not validate output: check each envelope ourselves.
+    const checked = (r: CallResult): CallResult => {
+      if (!validate || validate(r as unknown)) return r;
       log(`envelope for ${name} failed schema validation: ${runtimeAjv.errorsText(validate.errors)}`);
-      result = {
-        ...result,
+      return {
+        ...r,
         ok: false,
         status: 'FAILED',
         data: null,
         error: { code: 'INTERNAL', message: 'result did not match the declared output schema' },
         approval: null,
       };
+    };
+
+    if ('_items' in args) {
+      const others = Object.keys(args).filter((k) => k !== '_items');
+      const batch: BatchResult = await gateway.callBatch({
+        rail: name,
+        items: args._items,
+        otherArgs: others,
+        check: checked,
+        origin: 'mcp',
+        signal: extra.signal,
+        ...progress,
+      });
+      return {
+        structuredContent: batch as unknown as Record<string, unknown>,
+        content: [{ type: 'text', text: JSON.stringify(batch) }],
+        isError: batch.batch.stopped !== null,
+      };
     }
+
+    const result = checked(await gateway.call({ rail: name, params: args, origin: 'mcp', signal: extra.signal, ...progress }));
     return {
       structuredContent: result as unknown as Record<string, unknown>,
       content: [{ type: 'text', text: JSON.stringify(result) }],

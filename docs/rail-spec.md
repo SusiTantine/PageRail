@@ -48,7 +48,7 @@ params:
   | `minLength`、`maxLength`、`pattern`、`enum`、`x-multiline` | string |
   | `minimum`、`maximum` | integer、number |
 
-- 参数名为 snake_case，且不以 `_` 开头：`_` 前缀保留给 `_approval_id`（R2）。
+- 参数名为 snake_case，且不以 `_` 开头：`_` 前缀保留给 `_approval_id`、`_items`（R2）。
 
 **编译器自动追加的约束**（作者无需手写；只用于服务端 ajv 校验，不出现在对外发布的 MCP inputSchema 中）：
 
@@ -68,6 +68,9 @@ params:
 
 **保留参数 `_approval_id`**：由编译器加入对外发布的 inputSchema（`{ type: string, pattern: "^[0-9A-Za-z]{8}$" }`），
 不参与参数哈希和幂等键。服务端按 Crockford Base32 规则规范化：不区分大小写，`I`/`L` 视为 `1`，`O` 视为 `0`。
+
+**保留参数 `_items`**：批量调用（architecture.md 4.2(7)），数组，1–200 项，每项是一次调用的参数。因为批量调用只传 `_items`，
+对外发布的 inputSchema 根对象不再列 `required`，必填参数写在根对象的 `description` 里；服务端对每一项按完整 schema 校验。
 
 **数值参数**
 

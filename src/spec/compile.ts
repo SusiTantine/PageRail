@@ -89,6 +89,9 @@ export function buildParamsSchema(doc: RailDoc): Record<string, unknown> {
   return { type: 'object', additionalProperties: false, required: doc.params.required ?? [], properties };
 }
 
+/** Most parameter sets one batch call (`_items`) may carry. */
+export const BATCH_MAX_ITEMS = 200;
+
 export function buildInputSchema(doc: RailDoc): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   for (const [name, p] of Object.entries(doc.params.properties)) properties[name] = stripVendor(p);
@@ -97,7 +100,23 @@ export function buildInputSchema(doc: RailDoc): Record<string, unknown> {
     pattern: '^[0-9A-Za-z]{8}$',
     description: '用户批准后提供的审批 ID（仅在收到 COLLISION_PENDING / APPROVAL_REQUIRED 后使用）',
   };
-  return { type: 'object', additionalProperties: false, required: doc.params.required ?? [], properties };
+  // Batch calls (architecture.md 4.2(7)). The root cannot require the params any more (a batch call has only
+  // `_items`), so the required names go into the description; the server checks every call in full.
+  const required = doc.params.required ?? [];
+  properties._items = {
+    type: 'array',
+    minItems: 1,
+    maxItems: BATCH_MAX_ITEMS,
+    items: { type: 'object' },
+    description: `批量调用：每一项是一次调用的参数（字段同上，可各自带 _approval_id），按顺序逐条执行。`
+      + `用 _items 时不要再传其他参数。`,
+  };
+  return {
+    type: 'object',
+    additionalProperties: false,
+    description: `单次调用直接传参数${required.length ? `（必填：${required.join('、')}）` : ''}；批量调用只传 _items，每一项同样${required.length ? '需要这些必填参数' : '按单次调用的参数填写'}。`,
+    properties,
+  };
 }
 
 function scalarOutputSchema(f: ScalarExtractor): Record<string, unknown> {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { type Browser, type BrowserContext, type Page, chromium, errors } from 'playwright';
 import { type ErrorCode, RailError } from '../errors.js';
 import { paths } from '../paths.js';
+import { proxyLaunchOptions } from '../proxy.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { parseDuration } from '../spec/duration.js';
@@ -73,7 +74,7 @@ export class Executor {
   private async getBrowser(): Promise<Browser> {
     if (this.browser?.isConnected()) return this.browser;
     this.launching ??= chromium
-      .launch({ headless: this.opts.headless ?? true, ...(this.opts.channel ? { channel: this.opts.channel } : {}) })
+      .launch({ headless: this.opts.headless ?? true, ...(this.opts.channel ? { channel: this.opts.channel } : {}), ...proxyLaunchOptions() })
       .then((b) => {
         this.browser = b;
         return b;

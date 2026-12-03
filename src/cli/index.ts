@@ -12,6 +12,7 @@ import { reviewApprovals } from '../gateway/approval-window.js';
 import { normalizeApprovalId } from '../gateway/ids.js';
 import { createMcpServer } from '../mcp/server.js';
 import { paths } from '../paths.js';
+import { proxyLaunchOptions } from '../proxy.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
 import { putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
 import { findSite, loadSites } from '../sites.js';
@@ -397,7 +398,7 @@ program
       console.log(`已创建 ${configPath}`);
     }
 
-    const browser = await chromium.launch({ headless: false, ...(opts.channel ? { channel: opts.channel } : {}) });
+    const browser = await chromium.launch({ headless: false, ...(opts.channel ? { channel: opts.channel } : {}), ...proxyLaunchOptions() });
     const context = await browser.newContext({ ...(profile.locale ? { locale: profile.locale } : {}) });
     const page = await context.newPage();
     await page.goto(new URL(opts.start, profile.origin).href);

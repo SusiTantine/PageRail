@@ -7,6 +7,7 @@ import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions } from './gateway/gateway.js';
 import { paths } from './paths.js';
 import { type AuthProfile, loadAllProfiles } from './profiles.js';
+import { proxyFromEnv } from './proxy.js';
 import { type CompiledRail, type RailCompileError, compileRailDir } from './spec/compile.js';
 import { openDb } from './store/db.js';
 import { Store } from './store/store.js';
@@ -68,6 +69,8 @@ function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
 }
 
 export function createRuntime(opts: RuntimeOptions): Runtime {
+  // a bad PAGERAIL_PROXY fails here, with its own message, rather than as an INTERNAL error on the first call
+  proxyFromEnv();
   let profiles: Map<string, AuthProfile> = loadAllProfiles();
   const first = compileRailDir(opts.railsDir, { profiles });
   let hashes = railHashes(first.rails);

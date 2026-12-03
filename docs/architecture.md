@@ -335,6 +335,8 @@ interface ExecResult {
   所以 **A → A2 → B 这种多跳链只能由第 3 层发现，被发现时请求已经发出**：主框架 → 立即以 `DOMAIN_BLOCKED` 失败并关闭 context；子资源 → 记录 origin。
 - 实测确认第 2 层不改变正常行为：POST 表单的请求体、302 跳转、`Set-Cookie`、后续请求携带的 cookie 都与不拦截时一致，每个请求只发出一次。
 - 第 2 层只用于导航请求：`route.fetch` 会把响应完整读入内存，不适合流式响应和大文件。
+- 第 2 层的请求由 PageRail 进程发出，不跟随系统代理（浏览器自己的请求会跟随）。需要代理时用环境变量 `PAGERAIL_PROXY`（可选 `PAGERAIL_PROXY_BYPASS`）配置，
+  由 `src/proxy.ts` 在启动浏览器时传入，浏览器与第 2 层就都经过同一个代理；本机地址始终不走代理。录制、执行与试跑、`login` 都使用它。
 - 主框架被第一层拦截 → `DOMAIN_BLOCKED`；子资源（外部字体、头像等）被拦截只记录、不失败。
 - `context.routeWebSocket` 关闭非白名单的 WebSocket（只作用于调用之后新建的连接，因此在打开页面前注册）。
 - 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭、记录。

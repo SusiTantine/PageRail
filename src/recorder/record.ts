@@ -16,6 +16,7 @@ import { describeLocator, toLocator } from '../executor/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
+import { proxyLaunchOptions } from '../proxy.js';
 
 export type ActionKind = 'goto' | 'click' | 'dblclick' | 'hover' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'upload' | 'extract';
 export type PressKey = 'Enter' | 'Tab' | 'Escape';
@@ -316,6 +317,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     // top-left: Playwright Inspector opens at the right of the screen (its position is fixed by Playwright)
     args: ['--window-position=0,0'],
     ...(opts.channel ? { channel: opts.channel } : {}),
+    ...proxyLaunchOptions(),
   });
   const context = (await browser.newContext({
     ...(opts.storageStatePath ? { storageState: opts.storageStatePath } : {}),

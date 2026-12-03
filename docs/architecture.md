@@ -255,10 +255,10 @@ interface Gateway {
 Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超时（截止时间再加 10 秒宽限），防止 Executor 因浏览器异常卡死而永远不返回。
 
 - **客户端取消**：收到 MCP `notifications/cancelled` 时，若调用仍在排队，移出队列，记录 → `abandoned`，审计码 `CANCELLED`；已开始执行的不中断。
-- **客户端超时**：MCP TS SDK 客户端默认请求超时 60 秒，超时后会发送 `notifications/cancelled`。因此：
+- **客户端超时**：一次工具调用最多等多久，由调用 PageRail 的 harness（MCP 客户端）决定，PageRail 不设限制。各 harness 的时限差别很大，以所用 harness 的实际配置为准。客户端超时后通常会发送 `notifications/cancelled`。因此：
   - 排队中的调用会被取消（见上一条）；
   - 已在执行的调用继续执行到结束；Agent 再次发起相同调用会被识别为碰撞（状态"执行中"），不会重复执行。
-- **进度通知**：请求携带 `progressToken` 时，每完成一步发送一次 `notifications/progress`。客户端需开启 `resetTimeoutOnProgress`（SDK 默认关闭）才会因此重置超时。
+- **进度通知**：请求携带 `progressToken` 时，每完成一步发送一次 `notifications/progress`。收到进度通知后是否重新计时，同样取决于 harness。
 
 **(6) 审计**：每次调用（包括被拒绝的）写一行 JSONL 到 `~/.pagerail/audit/YYYY-MM-DD.jsonl`：
 

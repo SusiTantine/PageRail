@@ -219,7 +219,9 @@ export default defineAction({
 ```
 
 - 文件只能来自**上传目录**：环境变量 `PAGERAIL_UPLOAD_DIR`，默认 `~/.pagerail/uploads/`。`files` 中的每一项（模板渲染后）必须是该目录下
-  一个普通文件的**文件名**：不能包含路径分隔符、`..`、盘符，不能是符号链接或目录，大小不超过 50 MB。
+  一个普通文件的**文件名**：不能包含路径分隔符、`..`、盘符，不能是符号链接或目录，大小不超过上限。
+- 单个文件的大小上限默认 2 GB，可用环境变量 `PAGERAIL_UPLOAD_MAX_MB` 修改（正整数，单位 MB，例如 `500` 或 `4096`）；
+  它和 `PAGERAIL_UPLOAD_DIR` 一样，设置在运行 PageRail 的环境里（MCP 配置中 `pagerail` 服务的环境变量）。设置了但值不合法时，所有上传都被拒绝。
 - Gateway 在调用**入队前**检查，不满足即 `INVALID_PARAMS`（`REJECTED`，不会产生副作用）；执行器在上传前再检查一次。
   错误信息不包含文件名之外的路径信息。
 - 上传会把本地文件发送到网站：不能用于 read rail，步骤须为 commit 步骤或位于第一个 commit 步骤之后（R19）。

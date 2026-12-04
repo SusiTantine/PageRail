@@ -108,7 +108,7 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
 
 ## 演示环境
 
-Docker 运行 WordPress（英文界面 + Classic Editor），演示 rail：
+用 Docker 在本机运行一个 WordPress（英文界面 + Classic Editor），用于试用和端到端测试；在自己的网站上使用 PageRail 不需要它。演示 rail：
 `wp_search_posts`（read）、`wp_create_draft`（write）、`wp_trash_post`（destructive）。
 
 | 账号 | 密码 | 后台语言 | 用途 |
@@ -122,12 +122,23 @@ Docker 运行 WordPress（英文界面 + Classic Editor），演示 rail：
 
 ## 快速上手
 
-需要 Node.js ≥ 22 和 Docker。
+### 安装
+
+需要 Node.js ≥ 22，以及能打开浏览器窗口的桌面环境（登录、审批窗口、试跑确认、录制都在窗口里进行）。不需要 Docker。
 
 ```bash
 npm install
 npx playwright install chromium        # 若本机已有对应版本的 Playwright 浏览器缓存可跳过
+```
 
+在自己的网站上使用：用 `pagerail site put` 登记网站，`pagerail login <profile> --origin <网站地址> --login-url-pattern <登录页 URL 正则>` 登录，
+然后按下面"录制 rail"一节录制，再按"接入 Agent"一节配置 MCP。
+
+### 用演示站试用（需要 Docker）
+
+需要 Docker，以及能运行 bash 脚本的环境（Windows 上用 Git Bash）。
+
+```bash
 npm run wp:seed                        # 启动本地 WordPress（127.0.0.1:8080，admin / pagerail-demo）
 npx tsx src/cli/index.ts login wp_admin --origin http://localhost:8080 \
     --login-url-pattern '/wp-login\.php' --start /wp-admin/   # 在弹出的浏览器里手动登录，然后关闭窗口

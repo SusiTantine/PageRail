@@ -14,7 +14,9 @@ import type { Page } from 'playwright';
 import { parse, stringify } from 'yaml';
 import { writeBundle } from '../../src/recorder/bundle.js';
 import { checkDraft } from '../../src/recorder/draft.js';
-import { checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash } from '../../src/recorder/trial.js';
+import {
+  checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
+} from '../../src/recorder/trial.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type ExecControl, Executor } from '../../src/executor/executor.js';
 import { buildRail } from '../../src/recorder/build.js';
@@ -157,6 +159,37 @@ describe('read rail: search form', () => {
     const res = await executor.run({ rail, params: { query: 'hello' } }, ctl());
     expect(res.error).toBeUndefined();
     expect(res.data).toEqual({ total: '5 results (Oldest, drafts)' });
+  });
+
+  it('a read trial runs without a confirmation page; one that stands for a recorded write still asks', async () => {
+    const rec = await record('/rec-search', async (page) => {
+      await page.getByLabel('Query').fill('abc');
+      await page.getByLabel('Query').press('Enter');
+      await page.waitForURL(/rec-results/);
+    });
+    const { rail } = compile(rec, 'fixture_search', 'read');
+    const g = checkGrounding(rail, rec, { name: 'fixture_search', risk: 'read', allowed_origins: [site.a] });
+    expect(trialNeedsConfirmation(rail, g, rec)).toBe(false);
+    let shown = '';
+    const outcome = await runTrial(rail, { query: 'hello' }, {
+      startedBy: 'agent', headless: true, keepOpenMs: 0, confirm: false,
+      onPage: (p) => { void p.content().then((h) => { shown = h; }, () => {}); },
+    });
+    expect(outcome.status).toBe('ran');
+    if (outcome.status === 'ran') expect(outcome.result).toMatchObject({ ok: true, committed: false });
+    expect(shown).not.toContain('开始试跑');
+
+    // a read draft of a form that posts: the recorded click sent a write request
+    const post = await record('/form', async (page) => {
+      await page.getByLabel('Title').fill('hello');
+      await page.getByRole('button', { name: 'Save' }).click({ delay: 80 });
+      await page.waitForURL(/\/item\?id=/);
+    });
+    const asRead = compile(post, 'fixture_save', 'read').rail;
+    const pg = checkGrounding(asRead, post, { name: 'fixture_save', risk: 'read', allowed_origins: [site.a] });
+    expect(trialNeedsConfirmation(asRead, pg, post)).toBe(true);
+    const asWrite = compile(post, 'fixture_save', 'write').rail;
+    expect(trialNeedsConfirmation(asWrite, checkGrounding(asWrite, post, { name: 'fixture_save', risk: 'write', allowed_origins: [site.a] }), post)).toBe(true);
   });
 
   it('Alt+click reaches neither the page nor Playwright’s recorder', async () => {
@@ -322,10 +355,26 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       // enabled by the agent (after the author agreed in the chat): checks again, writes rails/, reports the trial
       expect(draftCli('accept')).toEqual({
         code: 0,
-        json: { status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, trial: { ok: true, changed_since: false } },
+        json: { status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, added_steps: [], trial: { ok: true, changed_since: false } },
       });
       expect(readFileSync(join(railsDir, 'fixture_save.rail.yaml'), 'utf8')).toBe(good.source);
       expect(draftCli('accept')).toMatchObject({ code: 1, json: { status: 'exists' } });
+
+      // an added step (agreed with the author in the chat): grounded otherwise, listed, and only enabled after a trial of this version
+      const withAdded = structuredClone(doc);
+      withAdded.steps.splice(1, 0, { click: { role: 'textbox', name: 'Title' }, added: true, description: '先点一下标题框' });
+      writeFileSync(railFile, stringify(withAdded));
+      const a = checkDraft(meta.name, { draftsDir: drafts, profiles: null });
+      expect(a.ok).toBe(true);
+      expect(a.diagnostics.filter((d) => d.rule === 'D10').map((d) => d.path)).toEqual(['/steps/1']);
+      const addedSteps = [{ step: 2, description: '先点一下标题框' }];
+      // the last trial was of the previous version
+      expect(draftCli('accept', '--force')).toEqual({ code: 1, json: { status: 'trial_required', added_steps: addedSteps } });
+      saveTrialResult(meta.name, { at: new Date().toISOString(), ok: false, railSha256: sourceHash(a.source ?? ''), committed: false, startedBy: 'agent' });
+      expect(draftCli('accept', '--force')).toMatchObject({ code: 1, json: { status: 'trial_required' } });
+      saveTrialResult(meta.name, { at: new Date().toISOString(), ok: true, railSha256: sourceHash(a.source ?? ''), committed: true, startedBy: 'agent' });
+      expect(draftCli('accept', '--force')).toMatchObject({ code: 0, json: { status: 'accepted', added_steps: addedSteps, trial: { ok: true, changed_since: false } } });
+      writeFileSync(railFile, stringify(doc));
 
       // an agent that adds a step nobody recorded and widens the origins
       const bad = structuredClone(doc);

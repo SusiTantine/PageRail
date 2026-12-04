@@ -12,6 +12,7 @@ export type ErrorCode =
   | 'ASSERTION_FAILED'
   | 'DIALOG_UNEXPECTED'
   | 'DOMAIN_BLOCKED'
+  | 'WRITE_BLOCKED'
   | 'AUTH_EXPIRED'
   | 'TIMEOUT'
   | 'CANCELLED'

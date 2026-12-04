@@ -6,8 +6,9 @@
  * which the authoring agent fills with one item of the business data the author gave in the brief.
  * A write / destructive trial whose idempotency key equals the recording's is flagged as a duplicate.
  *
- * The author's terminal or the author's agent may start a trial; either way it runs in a visible browser
- * and does nothing until the person clicks "开始试跑" on the confirmation page shown in that window.
+ * The author's terminal or the author's agent may start a trial; either way it runs in a visible browser.
+ * A write / destructive trial does nothing until the person clicks "开始试跑" on the confirmation page shown
+ * in that window; a read trial runs at once (trialNeedsConfirmation).
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,6 +20,8 @@ import { paths } from '../paths.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
+import { type GroundingResult, isMutating } from './ground.js';
+import type { Recording } from './record.js';
 
 export const TRIAL_FILE = 'trial.json';
 
@@ -71,6 +74,15 @@ export function checkTrialParams(rail: CompiledRail, params: Record<string, unkn
   return { params: p, errors: [], duplicatesRecording };
 }
 
+/**
+ * Whether the person must click "开始试跑" first. Not for a read rail, unless one of its steps stands for a
+ * recorded action that sent a write request (D5 only checks that for write / destructive rails).
+ */
+export function trialNeedsConfirmation(rail: CompiledRail, grounding: GroundingResult, recording: Recording): boolean {
+  if (rail.doc.risk !== 'read') return true;
+  return grounding.mapping.some((i) => i !== null && recording.actions[i] !== undefined && isMutating(recording.actions[i]));
+}
+
 export interface TrialResult {
   at: string;
   ok: boolean;
@@ -102,6 +114,8 @@ export interface TrialRunOptions {
   source?: string;
   /** Who started the trial, shown on the confirmation page. */
   startedBy: TrialStarter;
+  /** Show the confirmation page and wait for "开始试跑" (trialNeedsConfirmation). Default true. */
+  confirm?: boolean;
   /** How long the confirmation page waits for the person. Default 5 minutes. */
   confirmTimeoutMs?: number;
   /** How long the final page stays visible after the run before the window closes by itself. Default 5 s. */
@@ -205,6 +219,12 @@ export async function runTrial(rail: CompiledRail, params: Record<string, unknow
         onCommitting: () => true,
         beforeSteps: async (page) => {
           opts.onPage?.(page);
+          if (opts.confirm === false) {
+            // read rail: reads the site only, so it runs at once (still in a visible window)
+            confirmedAt = Date.now();
+            log('只读操作，不需要确认，直接开始试跑。');
+            return;
+          }
           await page.setContent(CONFIRM_HTML);
           await page.evaluate((d) => (globalThis as unknown as { __pagerailShow(x: unknown): void }).__pagerailShow(d), {
             name: rail.doc.name,

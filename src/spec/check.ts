@@ -5,7 +5,7 @@ import { checkRegex, captureGroupCount } from './regex.js';
 import { scanTemplate } from './template.js';
 import {
   type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type ScalarExtractor, type Step,
-  NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf,
+  ADDED_STEP_ACTIONS, MAX_ADDED_STEPS, NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf,
 } from './types.js';
 
 export type Level = 'error' | 'warning';
@@ -276,6 +276,25 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       if (/[\\/]|^\.\.?$|\0/.test(literal)) err('R19', `/steps/${i}/files/${j}`, '文件名只能是上传目录里的文件名，不能包含路径');
     }
   });
+
+  // ---------- R21: steps added without a recorded counterpart ----------
+  const addedIdx: number[] = [];
+  doc.steps.forEach((step, i) => {
+    if (!step.added) return;
+    const path = `/steps/${i}`;
+    const action = actionOf(step);
+    if (action === 'assert' || action === 'wait_for') {
+      return err('R21', `${path}/added`, `"${action}" 步骤不操作页面，本来就不需要对应录制操作，不要标 added`);
+    }
+    addedIdx.push(i);
+    if (!ADDED_STEP_ACTIONS.includes(action)) err('R21', path, `补充的步骤（added）不能使用 "${action}"，只能用 ${ADDED_STEP_ACTIONS.join('、')}`);
+    if (step.commit) err('R21', `${path}/commit`, '补充的步骤（added）不能是 commit 步骤：会改动数据的操作必须来自录制');
+    if (step.dialog) err('R21', `${path}/dialog`, '补充的步骤（added）不能声明 dialog：确认框类操作必须来自录制');
+    if (!step.description?.trim()) err('R21', `${path}/description`, '补充的步骤（added）须在 description 里写明为什么补这一步');
+  });
+  if (addedIdx.length > MAX_ADDED_STEPS) {
+    err('R21', '/steps', `补充的步骤（added）最多 ${MAX_ADDED_STEPS} 个，当前 ${addedIdx.length} 个；缺得多时请重新录制`);
+  }
 
   // ---------- output (R8) ----------
   for (const [name, ex] of Object.entries(doc.output ?? {})) {

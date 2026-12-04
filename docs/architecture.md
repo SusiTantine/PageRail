@@ -135,7 +135,7 @@ Agent            MCP/Gateway                  Store                审批窗口
 
 1. YAML 解析（禁用自定义 tag，`yaml` 库的 `core` schema）。
 2. 用 ajv 按 **rail 元 schema** 校验结构（字段定义见 [rail-spec.md](rail-spec.md)）。`params` 的形状受元 schema 限制（rail-spec.md 1.1）。
-3. 静态检查（规则 R1–R20，见 rail-spec.md 第 8 节），区分 error 与 warning；有 error 拒绝加载。
+3. 静态检查（规则 R1–R21，见 rail-spec.md 第 8 节），区分 error 与 warning；有 error 拒绝加载。
    rails 目录按其中的站点表 `sites.yaml`（rail-spec.md 第 10 节）检查 `site`，未写 `allowed_origins` 的 rail 取站点地址。
 4. 生成：
    - **服务端参数 schema**：作者的 `params` + 编译器自动追加的约束（rail-spec.md 1.1），用于 ajv 校验；
@@ -350,6 +350,7 @@ interface ExecResult {
 - 参数值以**字面量**传入（`fill(value)`、`getByRole(..., { name: value, exact: true })`），不拼接进 CSS/XPath 字符串，因此不存在引号转义问题。
 - 步骤默认超时 10 秒，可在步骤上覆盖；没有任何固定 `sleep`。
 - 页面对话框（`alert` / `confirm` / `prompt` / `beforeunload`）只按当前步骤的 `dialog` 声明回答（rail-spec.md 3.2）。没有声明、类型或提示文字对不上、同一步出现第二个对话框时，**不回答它**，立即以 `DIALOG_UNEXPECTED` 停止（未回答的对话框会阻塞页面，因此不等步骤超时）；声明了却在步骤超时前没有出现，为 `ASSERTION_FAILED`。错误信息不包含对话框的文字。
+- 补充步骤（`added: true`，rail-spec.md 3.4）：从这一步开始到下一个非补充步骤开始，域名锁的路由同时拦截写请求（GET / HEAD / OPTIONS 以外的方法），在发出前中止，调用以 `WRITE_BLOCKED` 失败；错误信息只含请求方法，不含 URL。
 - 自定义动作（`custom`）在 `src/actions/` 中用 `defineAction` 注册，运行时只拿到当前 `page`、定位辅助函数和已校验的 `args`；
   与内置动作一样受域名锁、步骤超时、审计约束。规格见 rail-spec.md 3.1。
 
@@ -422,7 +423,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail mcp` | 启动 MCP stdio 服务；需要审批的调用先记录为待审批，由 `pagerail review` 统一审阅 |
 | `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
 | `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
-| `pagerail draft try <name>` | 用新的试跑数据真实执行一次草稿：作者在终端或作者的 Agent 发起，在有头浏览器的确认页上由作者点击确认后执行（可选） |
+| `pagerail draft try <name>` | 用新的试跑数据真实执行一次草稿：作者在终端或作者的 Agent 发起，在有头浏览器中执行；write / destructive 草稿先由作者在确认页上点击确认（可选；有补充步骤时必须） |
 | `pagerail draft accept <name>` | 启用 rail：作者的 Agent 在对话中征得作者同意后运行，或作者在终端中审阅后确认 |
 | `pagerail rail ls` | 列出 rails 目录中的 rail（JSON：名称、说明、风险、参数；以及编译失败的文件） |
 | `pagerail rail put <file>` | 新增 rail，或替换同名 rail：先编译与静态检查，通过才以 `<name>.rail.yaml` 写入（先写临时文件再改名）；旧版本备份到 `~/.pagerail/rail-history/`，该 rail 的 pending / approved 审批作废 |
@@ -538,12 +539,12 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 
 同时在 `~/.pagerail/drafts/<name>/` 保存录制原件。**校验只使用这份原件**，Agent 修改工作目录里的 `recording.json` 不影响结果。
 
-**`pagerail draft check <name>`**：编译 + 静态检查（R1–R20，站点表取自 `--rails` 指定的 rails 目录）+ 接地检查。Agent 根据输出反复修改，直到没有 error。
+**`pagerail draft check <name>`**：编译 + 静态检查（R1–R21，站点表取自 `--rails` 指定的 rails 目录）+ 接地检查。Agent 根据输出反复修改，直到没有 error。
 
 | 规则 | 级别 | 内容 |
 |---|---|---|
 | D1 | E | `name`、`allowed_origins`、`auth_profile` 与录制时的命令行一致；`risk` 不得低于录制时指定的级别 |
-| D2 | E / W | 除 `assert` / `wait_for` 外，每个步骤按顺序对应一次同类的录制操作（`clear` 对应清空了的 fill）；`hover` 无法录制，仅警告；`custom`、`go_back`、`reload` 等没有对应录制操作的步骤为 error |
+| D2 | E / W | 除 `assert` / `wait_for` 和补充步骤（`added: true`）外，每个步骤按顺序对应一次同类的录制操作（`clear` 对应清空了的 fill）；`hover` 无法录制，仅警告；`custom`、`go_back`、`reload` 等没有对应录制操作的步骤为 error |
 | D3 | E | 步骤的定位器必须等于对应操作的录制定位器（含 `exact` 与 `within`）；其中的具体值可以替换为 `{{参数}}`，代入录制时的值后必须一致 |
 | D4 | E | `fill` 的值、`select` 的选项、`goto` 的地址，代入录制时的值后与录制一致；密码类输入的值只能是一个声明了 `x-sensitive` 的参数 |
 | D5 | E | 录制时发出过写请求的操作所对应的步骤必须标 `commit: true`（write / destructive） |
@@ -551,20 +552,26 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | D7 | W | 输出字段的定位器没有在录制中出现过（列表输出总是警告），需要试跑确认 |
 | D8 | W | 录制中的操作没有出现在 rail 里 |
 | D9 | E / W | 录制时弹出过对话框的步骤必须声明 `dialog`，`type` 和 `action` 与作者当时的选择一致，`message_contains` 是录制到的提示文字的一部分，`prompt_text` 与作者的输入一致；没弹出对话框的步骤不得声明（作者未回答就结束录制时，只对 action 给出警告） |
+| D10 | W | 补充步骤（`added: true`，rail-spec.md 3.4）不与录制核对，逐个列出供作者审阅 |
+
+**补充步骤**：录制漏掉的少量步骤，Agent 可以在作者同意后补充（AGENT.md 要求先在对话里申请，PageRail 无法核实这一点）。它们受三道约束：
+静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截一切写请求（`WRITE_BLOCKED`，试跑和正式调用都生效）；
+含补充步骤的草稿必须在当前版本上试跑成功过，`draft accept` 才会启用。
 
 参数取值的还原：把模板串转成正则（已知参数代入其值，未知参数为捕获组；`goto` 中按 URL 编码比较），与录制到的字符串匹配；
 同一参数在不同步骤中推出的值必须一致，否则该步骤不成立。
 
-**`pagerail draft try <name>`**（可选）：在启用前用**新的数据**真实执行一次草稿。录制时操作已经执行过一次，照搬录制的值会写入重复数据，也测不出参数化是否正确。
+**`pagerail draft try <name>`**（可选；有补充步骤时必须）：在启用前用**新的数据**真实执行一次草稿。录制时操作已经执行过一次，照搬录制的值会写入重复数据，也测不出参数化是否正确。
 
-可以由作者在终端运行，也可以由作者的 Agent 运行（没有终端时）。AGENT.md 要求 Agent 在试跑前先在对话里列出站点、风险等级和试跑数据并征得作者同意；
-这一点 PageRail 无法核实，真正的确认在下面第 3 步的浏览器窗口里。
+可以由作者在终端运行，也可以由作者的 Agent 运行（没有终端时）。write / destructive 草稿：AGENT.md 要求 Agent 在试跑前先在对话里列出站点、风险等级和试跑数据并征得作者同意；
+这一点 PageRail 无法核实，真正的确认在下面第 3 步的浏览器窗口里。read 草稿只读取页面，Agent 可以直接试跑，也不显示确认页；
+但如果它有一步对应的录制操作发出过写请求，仍按 write 草稿处理（显示确认页）。
 
 1. 试跑数据：在终端运行时依次来自命令行 `-p key=value`、录制包中的 `trial.json`（展示给作者确认，不确认则改为逐项输入）、在终端逐项询问（提示类型与约束）。
    由 Agent 运行时只使用 `trial.json`（不接受 `-p`），使作者在对话里同意的数据就是实际使用的数据；没有 `trial.json` 时不执行。
 2. 按参数 schema 校验（错误信息不回显取值）。write / destructive rail 的试跑数据如果与录制时的数据幂等键相同：在终端运行时明确警告"会产生重复数据"，作者输入 `y` 才继续；
    由 Agent 运行时直接拒绝。
-3. 一律在有头浏览器中执行。执行用的窗口先显示确认页（不访问网络，取值以纯文本显示，敏感参数打码）：rail 名、站点、风险等级说明、发起方、数据来源、每个参数和步骤数。
+3. 一律在有头浏览器中执行。需要确认时（见上），执行用的窗口先显示确认页（不访问网络，取值以纯文本显示，敏感参数打码）：rail 名、站点、风险等级说明、发起方、数据来源、每个参数和步骤数。
    页面内容就绪后按钮才可用；只有作者真实的点击（`isTrusted`）"开始试跑"才会执行，页面脚本触发的点击无效。取消、关闭窗口或 5 分钟内未确认都不执行。
    这个浏览器由 PageRail 启动，不开放远程调试端口，Agent 无法代替作者点击。调用期限从确认时起算。
 4. 执行使用与正式调用相同的 Executor、登录态与域名锁；不经过 Gateway（草稿尚未注册）。执行结束（成功或失败）后最终页面停留 5 秒，窗口自动关闭，命令随即返回结果；作者提前关闭窗口则立即返回。结果不依赖窗口：返回数据、错误与执行记录都报告给发起方。
@@ -573,9 +580,9 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
    结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希和发起方。
 
 **`pagerail draft accept <name>`**：重新执行全部检查，通过后写入 `rails/<name>.rail.yaml`。启用的确认交给作者的 Agent：AGENT.md 要求它先在对话里说明 rail 做什么、风险等级、
-参数、会改动数据的步骤、试跑结果和 NOTES.md 中的取舍，作者明确同意后再运行；此时结果以一行 JSON 输出（`accepted` / `check_failed` / `exists`，含试跑情况）。
-在交互式终端中运行时，展示 rail 原文、每一步对应的录制操作、warning、Agent 的 NOTES.md（全部经过控制字符转义）以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），
-作者输入 `y` 后才写入。试跑不是启用的前提。运行中的 MCP 服务会热重载 `rails/`（4.4），新启用的 rail 随即出现在工具列表中。
+参数、会改动数据的步骤、补充的步骤、试跑结果和 NOTES.md 中的取舍，作者明确同意后再运行；此时结果以一行 JSON 输出（`accepted` / `check_failed` / `exists` / `trial_required`，含试跑情况和补充步骤列表）。
+在交互式终端中运行时，展示 rail 原文、每一步对应的录制操作（补充步骤标为"补充"）、warning、Agent 的 NOTES.md（全部经过控制字符转义）以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），
+作者输入 `y` 后才写入。试跑一般不是启用的前提；含补充步骤时，必须在当前版本上试跑成功过，否则返回 `trial_required`，终端里也不会进入确认。运行中的 MCP 服务会热重载 `rails/`（4.4），新启用的 rail 随即出现在工具列表中。
 启用后的每次调用仍经过 Gateway：破坏性操作和重复操作先记为待审批，一批做完后由作者在审批窗口中逐条决定。
 `--baseline` 审阅并启用规则基线草稿，用于不借助 Agent 的场景。
 
@@ -638,6 +645,7 @@ interface BatchResult {
 | `ASSERTION_FAILED` | FAILED | 步骤后置期望未满足 | 看 `side_effect` 决定是否需要人工核实 |
 | `DIALOG_UNEXPECTED` | FAILED | 页面弹出了 rail 没有声明（或与声明不符）的对话框，未作回答 | 看 `side_effect`；需要作者在 rail 中声明该对话框 |
 | `DOMAIN_BLOCKED` | FAILED | 主框架试图导航到白名单外 | 停止 |
+| `WRITE_BLOCKED` | FAILED | 补充步骤（rail-spec.md 3.4）期间页面要发出写请求，已在发出前拦下 | 停止，告知用户 rail 需要修改 |
 | `AUTH_EXPIRED` | FAILED | 登录态失效 | 让用户执行 `pagerail login` |
 | `TIMEOUT` | FAILED | 排队等待超时（`side_effect: none`），或执行超时 | 看 `side_effect` |
 | `CANCELLED` | FAILED | 客户端在排队阶段取消（仅记入审计，客户端已不再等待结果） | — |
@@ -727,7 +735,7 @@ PageRail/
 
 | 层次 | 内容 | 环境 |
 |---|---|---|
-| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D8 | 无浏览器 |
+| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D10 | 无浏览器 |
 | 组件 | Executor 对着**本地静态夹具页面**（`test/fixtures/*.html`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
 | 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；Alt+点击不被录入、开着 Inspector 时步骤照常送到 PageRail、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
 | 集成 | 三条 WordPress rail 的端到端调用（经 MCP 客户端） | Docker WordPress |

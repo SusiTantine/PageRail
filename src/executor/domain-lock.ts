@@ -14,7 +14,16 @@ export interface DomainLock {
   readonly blockedOrigins: string[];
   /** Set when the main frame tried to leave the allowlist; the call must fail with DOMAIN_BLOCKED. */
   violation: string | null;
+  /**
+   * While true, write requests (any method but GET / HEAD / OPTIONS) are aborted before they are sent
+   * (steps marked `added`, R21).
+   */
+  blockWrites: boolean;
+  /** HTTP method of the first write request aborted by `blockWrites`; the call must fail with WRITE_BLOCKED. */
+  writeViolation: string | null;
 }
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export async function installDomainLock(
   context: BrowserContext,
@@ -22,7 +31,7 @@ export async function installDomainLock(
   mainPage: () => Page | undefined,
 ): Promise<DomainLock> {
   const allowed = new Set(allowedOrigins);
-  const lock: DomainLock = { blockedOrigins: [], violation: null };
+  const lock: DomainLock = { blockedOrigins: [], violation: null, blockWrites: false, writeViolation: null };
 
   const record = (origin: string) => {
     if (!lock.blockedOrigins.includes(origin)) lock.blockedOrigins.push(origin);
@@ -58,6 +67,10 @@ export async function installDomainLock(
     if (PASS_SCHEMES.has(scheme)) return route.continue();
     if (!allowed.has(origin)) {
       flag(req, origin === 'null' ? scheme : origin);
+      return route.abort('blockedbyclient');
+    }
+    if (lock.blockWrites && !READ_METHODS.has(req.method())) {
+      lock.writeViolation ??= req.method(); // method only: the URL may carry parameter values
       return route.abort('blockedbyclient');
     }
     if (!req.isNavigationRequest()) return route.continue();

@@ -148,6 +148,7 @@ params:
 | `expect` | 动作之后必须满足的条件（第 4 节） |
 | `dialog` | 这一步会弹出的对话框以及怎么回答，见 3.2。没有声明的对话框会让调用停下 |
 | `commit` | `true` 表示"执行这一步就可能已产生副作用"。**第一个** commit 步骤是副作用边界，用于判定 `side_effect`（见架构文档 4.3）；**最后一个** commit 步骤的 `expect` 负责证明操作成功（R7 / R13） |
+| `added` | `true` 表示这一步是编写 rail 时补充的、录制中没有的步骤，见 3.4 |
 | `timeout` | 覆盖本步骤的超时 |
 | `description` | 写给人看的说明，会出现在审计日志与错误信息中 |
 
@@ -226,6 +227,20 @@ export default defineAction({
   错误信息不包含文件名之外的路径信息。
 - 上传会把本地文件发送到网站：不能用于 read rail，步骤须为 commit 步骤或位于第一个 commit 步骤之后（R19）。
 - 文件名参数建议声明 `pattern: "^[^\\\\/:]+$"`，让不合规的输入在参数校验阶段就被拒绝。
+
+### 3.4 补充的步骤（`added`）
+
+从录制编写 rail 时，每个操作页面的步骤都要对应一次录制到的操作（architecture.md 4.7 的接地检查）。录制漏掉的少量步骤可以补充，标 `added: true`：
+
+```yaml
+- click: { role: tab, name: "Advanced" }
+  added: true
+  description: 录制时"高级"标签页已经是打开的，执行时需要先切换过去
+```
+
+- 只能使用 `goto`、`click`、`fill`、`clear`、`select`、`check`、`uncheck`、`press`、`hover`；不能是 commit 步骤，不能声明 `dialog`，必须写 `description`；一个 rail 最多 3 个（R21）。`assert` / `wait_for` 本来就不需要对应录制操作，不标 `added`。
+- **执行时不能写入**：从补充步骤开始，到下一个非补充步骤开始为止，页面发出的写请求（GET / HEAD / OPTIONS 以外的方法）在发出前被拦下，调用以 `WRITE_BLOCKED` 失败。试跑和正式调用都是如此。
+- 接地检查不核对补充步骤，而是逐个列为 warning（D10），供人审阅；含补充步骤的 rail 启用前必须在当前版本上试跑成功过。
 
 ## 4. 期望（Expect）
 
@@ -439,6 +454,7 @@ idempotency:
 | R18 | E | `dialog` 只能用于有动作的步骤，不能用于 `assert` / `wait_for` |
 | R19 | E | `upload` 不能用于 read rail；所在步骤须为 commit 步骤或位于第一个 commit 步骤之后；`files` 中的字面量部分不能包含路径 |
 | R20 | E | 声明了 `site`，且站点表中有这个代号；`name` 以"代号_"开头；站点地址的 origin 在 `allowed_origins` 内；站点表本身格式正确（第 10 节） |
+| R21 | E | `added: true` 的步骤只能用 `goto` / `click` / `fill` / `clear` / `select` / `check` / `uncheck` / `press` / `hover`，不能是 commit 步骤，不能声明 `dialog`，必须有 `description`；最多 3 个；`assert` / `wait_for` 不标 `added`（3.4） |
 
 所有正则在运行时同样以 `u` 标志编译。
 

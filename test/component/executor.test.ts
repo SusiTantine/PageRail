@@ -338,3 +338,43 @@ describe('extraction', () => {
     expect(r.error?.code).toBe('LOCATOR_AMBIGUOUS');
   });
 });
+
+describe('added steps (R21): write requests are blocked', () => {
+  const added = (click: object, extra: object = {}) => ({ click, added: true, description: 'added by the agent', ...extra });
+
+  it('runs an added step that only reads', async () => {
+    const r = await run([
+      { goto: '/xhr-write' },
+      added({ role: 'button', name: 'Show' }, { expect: { text: { locator: { css: '#o' }, equals: 'shown' } } }),
+    ]);
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+  });
+
+  it('blocks a form submission made by an added step before it is sent', async () => {
+    const r = await run([{ goto: '/form' }, { fill: { label: 'Title' }, value: '{{title}}' }, added({ role: 'button', name: 'Save' })]);
+    expect(r).toMatchObject({ ok: false, error: { code: 'WRITE_BLOCKED', step: 3 } });
+    expect(site.posts).toEqual([]);
+  });
+
+  it('blocks a background write made by an added step, and reports it as the cause', async () => {
+    const r = await run([
+      { goto: '/xhr-write' },
+      added({ role: 'button', name: 'Sync' }, { expect: { text: { locator: { css: '#o' }, equals: 'sent' } } }),
+    ]);
+    expect(r).toMatchObject({ ok: false, error: { code: 'WRITE_BLOCKED' } });
+    expect(r.error?.detail).not.toContain('/save');
+    expect(site.posts).toEqual([]);
+  });
+
+  it('lets the next recorded step write again', async () => {
+    const r = await run([
+      { goto: '/form' },
+      added({ label: 'Title' }),
+      { fill: { label: 'Title' }, value: '{{title}}' },
+      { click: { role: 'button', name: 'Save' }, commit: true, expect: { url_matches: '/item\\?id=\\d+' } },
+    ]);
+    expect(r.error).toBeUndefined();
+    expect(site.posts).toEqual(['hello']);
+  });
+});

@@ -94,6 +94,19 @@ describe('checkGrounding', () => {
     expect(h.diagnostics.map((d) => d.rule)).toContain('D2');
   });
 
+  it('D10: added steps skip the recording check, are listed as warnings, and do not move the cursor', () => {
+    const doc = base();
+    doc.steps.splice(1, 0, { click: { role: 'tab', name: 'Advanced' }, added: true, description: 'open the tab first' });
+    const r = check(doc);
+    expect(errors(r)).toEqual([]);
+    expect(r.mapping).toEqual([0, null, 1, 2]);
+    expect(r.diagnostics.filter((d) => d.rule === 'D10').map((d) => d.path)).toEqual(['/steps/1']);
+    // the same step without the marker is an ungrounded step
+    const plain = base();
+    plain.steps.splice(1, 0, { click: { role: 'tab', name: 'Advanced' } });
+    expect(errors(check(plain)).length).toBeGreaterThan(0);
+  });
+
   it('D3: locators must be a recorded candidate; templates may stand for recorded values; exactness must match', () => {
     const loose = base();
     loose.steps[2] = { ...(loose.steps[2] as object), click: { ...SAVE, exact: false } };

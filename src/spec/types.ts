@@ -61,9 +61,19 @@ export interface StepCommon {
   expect?: Expect;
   dialog?: DialogSpec;
   commit?: boolean;
+  /**
+   * A step the authoring agent added that has no recorded counterpart (rail-spec.md 3.4, R21). It never
+   * commits, and every run blocks write requests while it is the current step.
+   */
+  added?: boolean;
   timeout?: string;
   description?: string;
 }
+
+/** Actions an `added` step may use (R21). */
+export const ADDED_STEP_ACTIONS: readonly ActionKey[] = ['goto', 'click', 'fill', 'clear', 'select', 'check', 'uncheck', 'press', 'hover'];
+/** Most `added` steps one rail may have (R21). */
+export const MAX_ADDED_STEPS = 3;
 
 export type Step = StepCommon &
   (

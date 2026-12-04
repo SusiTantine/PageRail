@@ -11,6 +11,7 @@
  *  D7  (warning) output locators that never appeared in the recording
  *  D8  (warning) recorded actions the rail leaves out
  *  D9  dialogs: declared exactly where one appeared, answered the way the author answered it
+ *  D10 (warning) steps marked `added`: not in the recording, shown to the author (limits: R21)
  */
 import type { Diagnostic } from '../spec/check.js';
 import type { CompiledRail } from '../spec/compile.js';
@@ -123,7 +124,8 @@ const RECORDED_KIND: Partial<Record<string, RecordedAction['kind']>> = {
   goto: 'goto', click: 'click', dblclick: 'dblclick', hover: 'hover', fill: 'fill', clear: 'fill', select: 'select', check: 'check', uncheck: 'uncheck', press: 'press', upload: 'upload',
 };
 
-const isMutating = (a: RecordedAction) =>
+/** The recorded action sent a write request (anything but GET / HEAD / OPTIONS) right after it. */
+export const isMutating = (a: RecordedAction) =>
   a.responses.some((r) => !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS);
 
 /** Try to explain `step` with recorded action `a`; returns extended samples or a reason. */
@@ -268,6 +270,11 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
     const path = `/steps/${si}`;
     const k = actionOf(step);
     if (k === 'assert' || k === 'wait_for') return void mapping.push(null);
+    if (step.added) {
+      // not checked against the recording; R21 limits what it may be, and every run blocks its write requests
+      warn('D10', path, `补充的步骤（录制中没有）：${step.description ?? k}。须事先得到作者同意；执行时这一步不能发出写请求，启用前须在当前版本上试跑成功`);
+      return void mapping.push(null);
+    }
     const kind = RECORDED_KIND[k];
     if (!kind) {
       err('D2', path, `${k} 步骤没有对应的录制操作；录制包里的 rail 只能使用录制到的操作（custom 等需人工另行添加）`);

@@ -139,6 +139,11 @@ export async function startFixtureSite(): Promise<FixtureSite> {
           return html(`<label>Title <input id="t"></label><label>Attachment <input type="file" id="f"></label>`);
         case '/rec-pw':
           return html(`<label>Secret <input type="password"></label><button>Go</button>`);
+        // ---- added steps: a button that writes in the background, and one that does not
+        case '/xhr-write':
+          return html(`<button onclick="fetch('/save', { method: 'POST', body: 't=xhr', headers: { 'content-type': 'application/x-www-form-urlencoded' } })`
+            + `.then(() => { document.getElementById('o').textContent = 'sent'; }, () => { document.getElementById('o').textContent = 'failed'; })">Sync</button>`
+            + `<button onclick="document.getElementById('o').textContent = 'shown'">Show</button><p id="o">none</p>`);
         case '/spa':
           return html(`<button onclick="history.pushState({}, '', '/spa/done')">Go</button>`);
         default:

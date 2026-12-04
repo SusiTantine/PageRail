@@ -47,8 +47,11 @@ PageRail 把固定的网页操作做成 MCP 工具（每个 rail 一个）。命
 
 - 录制：`pagerail record <name> --risk <read|write|destructive> --site <代号> --brief <说明文件>`。风险等级由用户决定；用户没有明确要求，不要加 `--no-inspector`。
   先用 `pagerail site ls` 找到要录制的网站，`<name>` 以它的代号加 `_` 开头；网站还没登记的，按下面"站点表"一节先登记。
-- 编写 rail：按录制包里的 `AGENT.md` 进行。
-- 试跑 `pagerail draft try`：先在对话里说明并得到用户明确同意；用户还要在浏览器里点"开始试跑"。
+- 编写 rail：按录制包里的 `AGENT.md` 进行。录制漏掉的步骤可以少量补充（标 `added: true`，最多 3 步，不能做会改动或删除数据的操作），但每补一步都要**先在对话里向用户申请**，用户明确同意后再写。
+- 试跑 `pagerail draft try`：
+  - read 草稿可以直接试跑，不用先问，也不用用户在浏览器里点击；
+  - write / destructive 草稿先在对话里说明并得到用户明确同意，用户还要在浏览器里点"开始试跑"；
+  - 有补充步骤的草稿，启用前必须在当前版本上试跑成功。
 
 ## 站点表
 

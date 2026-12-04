@@ -299,3 +299,25 @@ describe('R19 uploads', () => {
     expect(errors(diagnostics((r) => r.steps.splice(2, 0, { upload: { label: 'File' }, files: [] })))).toContain('SCHEMA');
   });
 });
+
+describe('R21 added steps', () => {
+  const added = (extra: object = {}) => ({ click: { role: 'tab', name: 'Advanced' }, added: true, description: 'open the tab first', ...extra });
+  it('accepts an added non-commit step with a description', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added())))).toEqual([]);
+  });
+  it('rejects added commit steps, dialogs, missing descriptions and disallowed actions', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added({ commit: true }))))).toContain('R21');
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added({ dialog: { type: 'confirm', action: 'accept' } }))))).toContain('R21');
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added({ description: ' ' }))))).toContain('R21');
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, { dblclick: { role: 'tab', name: 'A' }, added: true, description: 'x' })))).toContain('R21');
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, { reload: true, added: true, description: 'x' })))).toContain('R21');
+  });
+  it('rejects added on assert / wait_for and more than three added steps', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, { wait_for: { visible: { label: 'Title' } }, added: true, description: 'x' })))).toContain('R21');
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added(), added(), added())))).toEqual([]);
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added(), added(), added(), added())))).toContain('R21');
+  });
+  it('only accepts added: true in the meta-schema', () => {
+    expect(errors(diagnostics((r) => r.steps.splice(1, 0, added({ added: false }))))).toContain('SCHEMA');
+  });
+});

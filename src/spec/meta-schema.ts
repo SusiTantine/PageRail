@@ -158,6 +158,7 @@ const step = {
       then: { properties: { type: { const: 'prompt' }, action: { const: 'accept' } } },
     },
     commit: { type: 'boolean' },
+    added: { const: true },
     timeout: duration,
     description: { type: 'string', maxLength: 200 },
   },

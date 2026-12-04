@@ -157,6 +157,7 @@ export class Executor {
     const guard = () => {
       if (dialogError) throw dialogError;
       if (lock.violation) throw new RailError('DOMAIN_BLOCKED', 'main frame tried to navigate outside allowed_origins', currentStep);
+      if (lock.writeViolation) throw writeBlocked(lock.writeViolation, currentStep);
       if (loginRe?.test(main.url())) {
         throw new RailError('AUTH_EXPIRED', `step ${currentStep ?? '?'}: redirected to the login page`, currentStep);
       }
@@ -169,6 +170,8 @@ export class Executor {
         const stepMs = step.timeout ? parseDuration(step.timeout) : rail.stepTimeoutMs;
         const label = `step ${i + 1}${step.description ? ` (${step.description})` : ''}`;
         currentStep = i + 1;
+        // steps the authoring agent added (R21) may not write: block until the next recorded step starts
+        lock.blockWrites = step.added === true;
 
         if (step.commit && !result.committed) {
           if (!ctl.onCommitting()) throw new RailError('INTERNAL', `${label}: lease lost before commit; aborted without acting`, i + 1);
@@ -210,7 +213,7 @@ export class Executor {
       result.ok = true;
       result.data = data;
     } catch (e) {
-      const err = toRailError(e, lock.violation !== null);
+      const err = toRailError(e, lock.violation !== null, lock.writeViolation);
       result.error = { code: err.code, detail: err.message, ...(err.step !== undefined ? { step: err.step } : {}) };
     } finally {
       result.blockedRequests = [...lock.blockedOrigins];
@@ -340,9 +343,17 @@ function mapActionError(e: unknown, rt: StepRuntime, target: Locator | undefined
   return new RailError('INTERNAL', `${rt.label}: action failed`, rt.stepIndex);
 }
 
-function toRailError(e: unknown, violated: boolean): RailError {
+function writeBlocked(method: string, step: number | undefined): RailError {
+  return new RailError('WRITE_BLOCKED', `step ${step ?? '?'}: a step added without a recording sent a ${method} request; it was blocked before being sent`, step);
+}
+
+function toRailError(e: unknown, violated: boolean, writeViolation: string | null): RailError {
   if (violated && !(e instanceof RailError && e.code === 'DOMAIN_BLOCKED')) {
     return new RailError('DOMAIN_BLOCKED', 'main frame tried to navigate outside allowed_origins', e instanceof RailError ? e.step : undefined);
+  }
+  // a blocked write usually surfaces later as a missing element or a failed expectation: report the cause
+  if (writeViolation && !(e instanceof RailError && (e.code === 'WRITE_BLOCKED' || e.code === 'DIALOG_UNEXPECTED'))) {
+    return writeBlocked(writeViolation, e instanceof RailError ? e.step : undefined);
   }
   if (e instanceof RailError) return e;
   return new RailError('INTERNAL', 'unexpected executor error');

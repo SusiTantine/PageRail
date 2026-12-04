@@ -20,7 +20,9 @@ import { type DraftCheck, checkDraft } from '../recorder/draft.js';
 import type { DraftMeta } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
-import { type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash } from '../recorder/trial.js';
+import {
+  type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
+} from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, actionOf } from '../spec/types.js';
@@ -206,10 +208,11 @@ export function registerRecordCommands(program: Command): void {
     .option('--rails <dir>', 'rails directory the rail will go into (its site table is checked)', 'rails')
     .option('-p, --param <key=value>', 'trial parameter (repeatable, terminal only); otherwise trial.json or prompts', collect, [])
     .option('--channel <channel>', 'browser channel, e.g. msedge')
-    .description('run the draft once with new trial data, in a visible browser where you confirm it first (it really acts on the site)')
+    .description('run the draft once with new trial data, in a visible browser (it really acts on the site); write / destructive drafts wait for you to confirm in that window first')
     .action(async (name: string, opts: { drafts: string; rails: string; baseline?: boolean; param: string[]; channel?: string }) => {
       // Started from the author's terminal, or by the author's agent (no terminal, JSON result on stdout).
-      // Either way the trial runs in a visible browser and waits for the person to click "开始试跑" there.
+      // Either way the trial runs in a visible browser; write / destructive trials wait for the person to click
+      // "开始试跑" there, read trials run at once (trialNeedsConfirmation).
       const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
       const say = (line: string) => (tty ? console.log(line) : console.error(line));
       const finish = (status: string, extra: Record<string, unknown>, code: number) => {
@@ -303,9 +306,13 @@ export function registerRecordCommands(program: Command): void {
           profile = loadProfile(rail.doc.auth_profile);
           statePath = paths.profileState(rail.doc.auth_profile);
         }
-        say(`将打开浏览器窗口，在 ${rail.doc.allowed_origins[0]} 上试跑；在窗口里点击“开始试跑”之前不会做任何操作。`);
+        const confirm = trialNeedsConfirmation(rail, c.grounding, c.record.recording);
+        say(confirm
+          ? `将打开浏览器窗口，在 ${rail.doc.allowed_origins[0]} 上试跑；在窗口里点击“开始试跑”之前不会做任何操作。`
+          : `将打开浏览器窗口，在 ${rail.doc.allowed_origins[0]} 上试跑（只读操作，不需要确认，直接执行）。`);
         const outcome = await runTrial(rail, t.params, {
           startedBy,
+          confirm,
           ...(profile ? { profile } : {}), ...(statePath ? { storageStatePath: statePath } : {}),
           ...(opts.channel ? { channel: opts.channel } : {}), ...(dataSource ? { source: dataSource } : {}),
           log: say,
@@ -367,6 +374,13 @@ export function registerRecordCommands(program: Command): void {
       }
       const trial = loadTrialResult(name);
       const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
+      // steps added without a recording (R21): only checked by a trial of exactly this version
+      const added = c.rail.doc.steps.flatMap((s, i) => (s.added ? [{ step: i + 1, description: s.description ?? '' }] : []));
+      if (added.length && !(trial?.ok && !trialChanged)) {
+        say(`这个 rail 有 ${added.length} 个补充的步骤（录制中没有），启用前须在当前版本上试跑成功`
+          + `（${!trial ? '还没有试跑' : !trial.ok ? '上次试跑失败' : '试跑之后 rail 有修改'}）：先运行 ${cliPrefix()} draft try ${name}。`);
+        return finish('trial_required', { added_steps: added }, 1);
+      }
       const enable = (): boolean => {
         const store = openStore();
         try {
@@ -389,6 +403,7 @@ export function registerRecordCommands(program: Command): void {
           file: out,
           risk: c.rail.doc.risk,
           warnings: c.diagnostics.filter((d) => d.level === 'warning').length,
+          added_steps: added,
           trial: trial ? { ok: trial.ok, changed_since: trialChanged, ...(trial.code ? { code: trial.code } : {}) } : null,
         }, 0);
       }
@@ -402,8 +417,9 @@ export function registerRecordCommands(program: Command): void {
         const k = actionOf(step);
         const idx = c.grounding?.mapping[i];
         const a = idx === null || idx === undefined ? undefined : actions[idx];
-        const what = a ? `录制操作 ${idx! + 1}（${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}）` : '（检查步骤，不操作页面）';
-        console.log(show(`  ${i + 1}. ${k}${step.commit ? ' [commit]' : ''} ← ${what}`));
+        const what = a ? `录制操作 ${idx! + 1}（${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}）`
+          : step.added ? `录制中没有，Agent 补充：${step.description ?? ''}` : '（检查步骤，不操作页面）';
+        console.log(show(`  ${i + 1}. ${k}${step.commit ? ' [commit]' : ''}${step.added ? ' [补充]' : ''} ← ${what}`));
       });
       const warnings = c.diagnostics.filter((d) => d.level === 'warning');
       if (warnings.length) {

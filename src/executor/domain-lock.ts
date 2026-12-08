@@ -21,6 +21,8 @@ export interface DomainLock {
   blockWrites: boolean;
   /** HTTP method of the first write request aborted by `blockWrites`; the call must fail with WRITE_BLOCKED. */
   writeViolation: string | null;
+  /** Clear what the previous call recorded (a context shared by the items of a batch, executor.ts). */
+  reset(): void;
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -31,7 +33,18 @@ export async function installDomainLock(
   mainPage: () => Page | undefined,
 ): Promise<DomainLock> {
   const allowed = new Set(allowedOrigins);
-  const lock: DomainLock = { blockedOrigins: [], violation: null, blockWrites: false, writeViolation: null };
+  const lock: DomainLock = {
+    blockedOrigins: [],
+    violation: null,
+    blockWrites: false,
+    writeViolation: null,
+    reset() {
+      lock.blockedOrigins.length = 0;
+      lock.violation = null;
+      lock.blockWrites = false;
+      lock.writeViolation = null;
+    },
+  };
 
   const record = (origin: string) => {
     if (!lock.blockedOrigins.includes(origin)) lock.blockedOrigins.push(origin);

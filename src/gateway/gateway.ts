@@ -5,7 +5,7 @@
  */
 import { existsSync } from 'node:fs';
 import type { ErrorCode } from '../errors.js';
-import type { ExecControl, ExecInput, ExecResult } from '../executor/executor.js';
+import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
 import { checkUploads } from '../executor/uploads.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
@@ -18,7 +18,9 @@ import { type BatchRequest, runBatch } from './batch.js';
 import type { BatchResult, CallResult, CallStatus, SideEffect } from './result.js';
 
 export interface RailExecutor {
-  run(input: ExecInput, ctl: ExecControl): Promise<ExecResult>;
+  run(input: ExecInput, ctl: ExecControl, session?: ExecSession): Promise<ExecResult>;
+  /** A context the items of one batch share (executor.ts); without it every item gets a fresh one. */
+  openSession?(): ExecSession;
 }
 
 export interface CallRequest {
@@ -28,6 +30,8 @@ export interface CallRequest {
   origin: 'mcp' | 'cli';
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** The batch's shared browser context (callBatch). */
+  session?: ExecSession;
 }
 
 export interface ProfileResolver {
@@ -101,16 +105,24 @@ export class Gateway {
     this.rails = rails;
   }
 
-  /** Many parameter sets for one rail, one ordinary call each (batch.ts). */
-  callBatch(req: BatchRequest): Promise<BatchResult> {
+  /**
+   * Many parameter sets for one rail, one ordinary call each (batch.ts). The items share one browser context
+   * (opened by the first item that runs), so the batch does not open and close a window per item.
+   */
+  async callBatch(req: BatchRequest): Promise<BatchResult> {
     const rail = this.rails.get(req.rail);
-    return runBatch(req, {
-      rail,
-      approvalReview: Boolean(this.opts.approvalReview),
-      call: (params, onProgress) => this.call({
-        rail: req.rail, params, origin: req.origin, onProgress, ...(req.signal ? { signal: req.signal } : {}),
-      }),
-    });
+    const session = this.executor.openSession?.();
+    try {
+      return await runBatch(req, {
+        rail,
+        approvalReview: Boolean(this.opts.approvalReview),
+        call: (params, onProgress) => this.call({
+          rail: req.rail, params, origin: req.origin, onProgress, ...(req.signal ? { signal: req.signal } : {}), ...(session ? { session } : {}),
+        }),
+      });
+    } finally {
+      await session?.close();
+    }
   }
 
   close(): void {
@@ -286,7 +298,7 @@ export class Gateway {
         );
       });
       exec = await Promise.race([
-        this.executor.run({ rail, params, ...(auth ? { profile: auth.profile, storageStatePath: auth.statePath } : {}) }, ctl),
+        this.executor.run({ rail, params, ...(auth ? { profile: auth.profile, storageStatePath: auth.statePath } : {}) }, ctl, req.session),
         hardTimeout,
       ]);
     } catch {
@@ -294,6 +306,8 @@ export class Gateway {
     } finally {
       clearTimeout(hardTimer);
     }
+    // the batch's next item must not run on this page: after a timeout the steps may even still be running
+    if (!exec.ok) await req.session?.close();
 
     const writeLike = rail.doc.risk !== 'read';
     const committed = exec.committed || committedHere;

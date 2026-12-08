@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ExecControl, ExecInput, ExecResult } from '../../src/executor/executor.js';
+import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../../src/executor/executor.js';
 import { Gateway, type GatewayOptions, type RailExecutor } from '../../src/gateway/gateway.js';
 import type { CallResult } from '../../src/gateway/result.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
@@ -31,15 +31,30 @@ const RAILS = new Map(
     mkRail('demo_read', 'read'),
     mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
     mkRail('demo_upload', 'write', { steps: [{ goto: '/x' }, { upload: { label: 'File' }, files: ['{{title}}'], commit: true }, saveStep] }),
+    mkRail('demo_quick', 'read', { timeouts: { step: '1s', call: '1s' } }),
   ].map((r) => [r.doc.name, r]),
 );
 
 type Behavior = (input: ExecInput, ctl: ExecControl) => Promise<ExecResult>;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Stand-in for the batch's shared browser context: counts how often it was closed. */
+class FakeSession implements ExecSession {
+  closes = 0;
+  async close(): Promise<void> {
+    this.closes++;
+  }
+}
+
 /** Fake executor: optionally commits, waits, then succeeds or fails as configured. */
 class FakeExecutor implements RailExecutor {
-  runs: Array<{ rail: string; start: number; end: number }> = [];
+  runs: Array<{ rail: string; start: number; end: number; session: ExecSession | undefined }> = [];
+  sessions: FakeSession[] = [];
+  openSession(): FakeSession {
+    const s = new FakeSession();
+    this.sessions.push(s);
+    return s;
+  }
   behavior: Behavior = async (input, ctl) => {
     const commits = input.rail.doc.steps.some((s) => s.commit);
     if (commits && !ctl.onCommitting()) return { ok: false, error: { code: 'INTERNAL', detail: 'lease lost' }, committed: false, stepsDone: 1, blockedRequests: [] };
@@ -47,12 +62,12 @@ class FakeExecutor implements RailExecutor {
     return { ok: true, data: {}, committed: commits, stepsDone: 2, blockedRequests: [] };
   };
   delayMs = 0;
-  async run(input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
+  async run(input: ExecInput, ctl: ExecControl, session?: ExecSession): Promise<ExecResult> {
     const start = Date.now();
     try {
       return await this.behavior(input, ctl);
     } finally {
-      this.runs.push({ rail: input.rail.doc.name, start, end: Date.now() });
+      this.runs.push({ rail: input.rail.doc.name, start, end: Date.now(), session });
     }
   }
 }
@@ -496,5 +511,44 @@ describe('batch calls (_items)', () => {
     const r = await batch(gw, 'demo_read', [{ title: 'a' }, { title: 'b' }, { title: 'c' }], { signal: ac.signal });
     expect(r.batch).toMatchObject({ succeeded: 1, not_run: 2, stopped: { index: 1, code: 'CANCELLED' } });
     expect(exec.runs).toHaveLength(1);
+  });
+
+  it('the items share one browser context, closed when the batch ends; single calls get none', async () => {
+    const { gw, exec, call } = setup();
+    const r = await batch(gw, 'demo_create', [{ title: 's1' }, { title: 's2' }, { title: 's3' }]);
+    expect(r.ok).toBe(true);
+    expect(exec.sessions).toHaveLength(1);
+    const session = exec.sessions[0]!;
+    for (const x of exec.runs) expect(x.session).toBe(session);
+    expect(session.closes).toBe(1);
+    await call('demo_create', { title: 'single' });
+    expect(exec.runs.at(-1)!.session).toBeUndefined();
+  });
+
+  it('an item that does not succeed closes the shared context at once', async () => {
+    const { gw, exec } = setup();
+    exec.behavior = async (input) => {
+      if ((input.params as { title: string }).title === 'boom') {
+        return { ok: false, error: { code: 'LOCATOR_NOT_FOUND', detail: 'step 1: not found', step: 1 }, committed: false, stepsDone: 0, blockedRequests: [] };
+      }
+      return { ok: true, data: {}, committed: false, stepsDone: 1, blockedRequests: [] };
+    };
+    await batch(gw, 'demo_read', [{ title: 'a' }, { title: 'boom' }]);
+    expect(exec.sessions[0]!.closes).toBe(2); // after the failed item, and again (a no-op) when the batch ends
+  });
+
+  it('a call timeout closes the shared context while the steps may still be running', async () => {
+    const { gw, exec } = setup({ execGraceMs: 50 });
+    let closesWhenStepsEnded = -1;
+    exec.behavior = async () => {
+      await sleep(1_300);
+      closesWhenStepsEnded = exec.sessions[0]!.closes;
+      return { ok: true, data: {}, committed: false, stepsDone: 1, blockedRequests: [] };
+    };
+    const r = await batch(gw, 'demo_quick', [{ title: 'a' }, { title: 'b' }]);
+    expect(r.batch.stopped?.code).toBe('TIMEOUT');
+    expect(exec.sessions[0]!.closes).toBeGreaterThanOrEqual(1); // closed by the timeout, not left to the stray steps
+    await sleep(400);
+    expect(closesWhenStepsEnded).toBe(2);
   });
 });

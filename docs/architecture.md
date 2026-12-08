@@ -282,6 +282,7 @@ Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超
 | `FAILED`（含 `AUTH_EXPIRED`）或 `side_effect: unknown` | 整批停下，后面的项不执行：页面可能已变化、需要登录，或需要人工核实 |
 | 客户端取消 | 当前项按单次调用的取消规则处理，后面的项不执行 |
 
+- 各项共用一个 BrowserContext（4.3），不再每项开关一次浏览器窗口；某一项没有成功（含超时）时立即关闭，下一项另开一个。
 - 进度通知按项计：`progress` = 已完成项数 + 当前项已完成步骤的比例，`total` = 项数。
 - 一次最多 200 项；`_items` 与其他参数同时出现时整批拒绝。
 - 返回批量结果（第 5 节）。批量调用不设整体时限，执行时间取决于客户端等待多久；中途停下的，Agent 只重新提交没完成的项。
@@ -290,7 +291,12 @@ Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超
 
 ```ts
 interface Executor {
-  run(rail: CompiledRail, params: object, ctl: ExecControl): Promise<ExecResult>;
+  run(rail: CompiledRail, params: object, ctl: ExecControl, session?: ExecSession): Promise<ExecResult>;
+  openSession(): ExecSession;                      // 批量调用各项共用的 context，第一项执行时才打开
+}
+
+interface ExecSession {
+  close(): Promise<void>;                          // 关闭共用的 context（如已打开）；下一项另开一个
 }
 
 interface ExecControl {
@@ -312,6 +318,11 @@ interface ExecResult {
 **浏览器与 context**
 - 每个执行进程按需启动一个 Chromium，崩溃时自动重启。默认**有头**：用户能看到每次调用的执行过程；`pagerail mcp --headless` / `run --headless` 改为无头。
 - **每次调用新建一个 BrowserContext**，结束后无论成败都关闭。调用之间不共享页面、cookie 变更、内存状态。
+- **批量调用例外**（4.2(7)）：同一批的各项共用一个 context 和页面，像同一个登录用户在同一个窗口里接着操作：
+  - 每项开始前，页面回到 `about:blank`，与新 context 的起点相同；离开上一项页面时出现的"离开此页"提示视同关闭 context，直接确认。
+  - 弹窗应答、导航记录、域名锁的拦截记录都按项重置，不会带到下一项；cookie、localStorage、sessionStorage 保留。
+  - 某一项没有成功（含超时、执行器崩溃）就关闭 context，绝不在状态不明的页面上继续；rail 热重载或登录配置变化时也另开一个。
+  - trace 按项分段（`tracing.startChunk` / `stopChunk`），仍只保存失败那一项的。
 - context 选项：`storageState: <profile>`、`serviceWorkers: 'block'`（`context.route` 看不到 Service Worker 发出的请求）、
   `acceptDownloads: false`、固定 viewport、`locale` 取自 profile。
   注意：`locale` 只影响浏览器语言，WordPress 后台语言由站点 / 用户设置决定，演示环境在初始化数据中固定为英文。

@@ -1,10 +1,11 @@
 /**
- * Executor (architecture.md 4.3): runs a CompiledRail in a fresh BrowserContext.
+ * Executor (architecture.md 4.3): runs a CompiledRail in a fresh BrowserContext, or, for the items of one
+ * batch call, in a context they share (ExecSession), reset to a blank page before each item.
  * It knows nothing about the Gateway; side-effect bookkeeping happens through ExecControl.
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Browser, type BrowserContext, type Page, chromium, errors } from 'playwright';
+import { type Browser, type BrowserContext, type Dialog, type Frame, type Page, chromium, errors } from 'playwright';
 import { type ErrorCode, RailError } from '../errors.js';
 import { paths } from '../paths.js';
 import { proxyLaunchOptions } from '../proxy.js';
@@ -15,7 +16,7 @@ import { compileRailRegex } from '../spec/regex.js';
 import { render } from '../spec/template.js';
 import { normalize } from '../spec/normalize.js';
 import { type DialogSpec, type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf } from '../spec/types.js';
-import { installDomainLock } from './domain-lock.js';
+import { type DomainLock, installDomainLock } from './domain-lock.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
 import { describeLocator, toLocator } from './locator.js';
@@ -65,6 +66,66 @@ export interface ExecResult {
   tracePath?: string;
 }
 
+/**
+ * The browser context the items of one batch call share (architecture.md 4.2(7)): opened by the first item
+ * that runs, reset to a blank page before each later one, and closed as soon as an item does not succeed,
+ * so nothing ever runs on a page left in an unknown state.
+ */
+export interface ExecSession {
+  /** Close the shared context, if one is open; the next item opens a fresh one. */
+  close(): Promise<void>;
+}
+
+/** A context with its page and domain lock, as one call needs it. */
+interface OpenContext {
+  rail: CompiledRail;
+  statePath: string | undefined;
+  locale: string | undefined;
+  context: BrowserContext;
+  page: Page;
+  lock: DomainLock;
+  tracing: boolean;
+}
+
+class Session implements ExecSession {
+  current: OpenContext | undefined;
+
+  /** Close `ctx` if it is still the shared one: a call finishing late must not close its successor's. */
+  async drop(ctx: OpenContext): Promise<void> {
+    if (this.current !== ctx) return;
+    this.current = undefined;
+    await ctx.context.close().catch(() => {});
+  }
+
+  async close(): Promise<void> {
+    if (this.current) await this.drop(this.current);
+  }
+}
+
+/** The shared context fits this call: same compiled rail (a reload may change allowed_origins) and login. */
+function fits(ctx: OpenContext, input: ExecInput): boolean {
+  return ctx.rail === input.rail && ctx.statePath === input.storageStatePath && ctx.locale === input.profile?.locale;
+}
+
+/**
+ * Leave the previous item's page for a blank one, as a fresh context would start. Leaving it is what closing
+ * the context does after a single call, so a "leave this page?" prompt is accepted; false = start afresh.
+ */
+async function resetPage(page: Page): Promise<boolean> {
+  if (page.isClosed()) return false;
+  if (page.url() === 'about:blank') return true;
+  const onDialog = (d: Dialog) => void (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {});
+  page.on('dialog', onDialog);
+  try {
+    await page.goto('about:blank', { timeout: 5_000 });
+    return page.url() === 'about:blank';
+  } catch {
+    return false;
+  } finally {
+    page.off('dialog', onDialog);
+  }
+}
+
 export class Executor {
   private browser: Browser | undefined;
   private launching: Promise<Browser> | undefined;
@@ -90,31 +151,81 @@ export class Executor {
     this.browser = undefined;
   }
 
-  async run(input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
-    const { rail, params, profile } = input;
-    const doc = rail.doc;
+  /** A context for the items of one batch call; nothing is opened until the first item runs. */
+  openSession(): ExecSession {
+    return new Session();
+  }
+
+  /** Run one call: in a fresh context, or in the batch's shared context when `session` is given. */
+  async run(input: ExecInput, ctl: ExecControl, session?: ExecSession): Promise<ExecResult> {
+    if (!session) {
+      const ctx = await this.openContext(input);
+      try {
+        return await this.runIn(ctx, input, ctl);
+      } finally {
+        await ctx.context.close().catch(() => {});
+      }
+    }
+    if (!(session instanceof Session)) throw new Error('session was not opened by this executor');
+    let ctx = session.current;
+    if (ctx && !(fits(ctx, input) && (await resetPage(ctx.page)))) {
+      await session.drop(ctx);
+      ctx = undefined;
+    }
+    if (!ctx) {
+      ctx = await this.openContext(input);
+      session.current = ctx;
+    }
+    let result: ExecResult;
+    try {
+      result = await this.runIn(ctx, input, ctl);
+    } catch (e) {
+      await session.drop(ctx);
+      throw e;
+    }
+    if (!result.ok) await session.drop(ctx);
+    return result;
+  }
+
+  private async openContext(input: ExecInput): Promise<OpenContext> {
     const browser = await this.getBrowser();
     const context: BrowserContext = await browser.newContext({
       ...(input.storageStatePath ? { storageState: input.storageStatePath } : {}),
       serviceWorkers: 'block',
       acceptDownloads: false,
       viewport: { width: 1280, height: 800 },
-      ...(profile?.locale ? { locale: profile.locale } : {}),
+      ...(input.profile?.locale ? { locale: input.profile.locale } : {}),
     });
-    const tracing = this.opts.trace ?? true;
-    if (tracing) await context.tracing.start({ screenshots: true, snapshots: true });
+    try {
+      const tracing = this.opts.trace ?? true;
+      if (tracing) await context.tracing.start({ screenshots: true, snapshots: true });
+      let page: Page | undefined;
+      const lock = await installDomainLock(context, input.rail.doc.allowed_origins, () => page);
+      page = await context.newPage();
+      const main = page;
+      context.on('page', (p) => {
+        if (p !== main) void p.close().catch(() => {}); // popups are not part of a rail
+      });
+      return { rail: input.rail, statePath: input.storageStatePath, locale: input.profile?.locale, context, page: main, lock, tracing };
+    } catch (e) {
+      await context.close().catch(() => {});
+      throw e;
+    }
+  }
 
-    let page: Page | undefined;
-    const lock = await installDomainLock(context, doc.allowed_origins, () => page);
-    page = await context.newPage();
-    const main = page;
-    context.on('page', (p) => {
-      if (p !== main) void p.close().catch(() => {}); // popups are not part of a rail
-    });
+  /** Run the steps on the context's page. Listeners and lock state are per call: nothing carries over. */
+  private async runIn(ctx: OpenContext, input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
+    const { rail, params, profile } = input;
+    const doc = rail.doc;
+    const { page: main, lock, tracing } = ctx;
+    lock.reset();
+    if (tracing) await ctx.context.tracing.startChunk();
+
     const navigations: string[] = [];
-    main.on('framenavigated', (f) => {
+    const onNavigated = (f: Frame) => {
       if (f === main.mainFrame()) navigations.push(f.url());
-    });
+    };
+    main.on('framenavigated', onNavigated);
 
     const loginRe = profile?.loginUrlPattern ? compileRailRegex(profile.loginUrlPattern) : null;
     const result: ExecResult = { ok: false, committed: false, stepsDone: 0, blockedRequests: [] };
@@ -127,7 +238,7 @@ export class Executor {
     let stopForDialog!: (e: RailError) => void;
     const dialogStop = new Promise<never>((_, reject) => (stopForDialog = reject));
     dialogStop.catch(() => {}); // observed through Promise.race below
-    main.on('dialog', (d) => {
+    const onDialog = (d: Dialog) => {
       const st = stepDialog;
       const type = d.type();
       const spec = st && !st.handled ? st.spec : undefined;
@@ -149,7 +260,8 @@ export class Executor {
         ? d.accept(spec.prompt_text !== undefined ? render(spec.prompt_text, params, 'literal') : undefined)
         : d.dismiss();
       void answer.catch(() => {});
-    });
+    };
+    main.on('dialog', onDialog);
     /** Run `work`, but stop as soon as an unexpected dialog shows up (a pending dialog blocks the page). */
     const watch = <T>(work: Promise<T>): Promise<T> => Promise.race([work, dialogStop]);
 
@@ -222,13 +334,14 @@ export class Executor {
           const dir = this.opts.tracesDir ?? paths.tracesDir();
           mkdirSync(dir, { recursive: true });
           result.tracePath = join(dir, `${ctl.callId}.zip`);
-          await context.tracing.stop({ path: result.tracePath }).catch(() => delete result.tracePath);
+          await ctx.context.tracing.stopChunk({ path: result.tracePath }).catch(() => delete result.tracePath);
         } else {
-          await context.tracing.stop().catch(() => {});
+          await ctx.context.tracing.stopChunk().catch(() => {});
         }
       }
       if (ctl.afterSteps) await ctl.afterSteps(main, result).catch(() => {});
-      await context.close().catch(() => {});
+      main.off('framenavigated', onNavigated);
+      main.off('dialog', onDialog);
     }
     return result;
   }

@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { type ExecControl, type ExecResult, Executor } from '../../src/executor/executor.js';
+import type { Page } from 'playwright';
+import { type ExecControl, type ExecResult, type ExecSession, Executor } from '../../src/executor/executor.js';
 import type { AuthProfile } from '../../src/profiles.js';
-import { compileRailObject } from '../../src/spec/compile.js';
+import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { type FixtureSite, startFixtureSite } from './fixture-site.js';
 
 let site: FixtureSite;
@@ -31,8 +32,19 @@ interface RunOpts {
 
 /** Build a rail around the given steps/output (read rail unless a step commits) and run it. */
 async function run(steps: unknown[], output: Record<string, unknown> = {}, opts: RunOpts = {}): Promise<ExecResult> {
+  const rail = fixtureRail(steps, output);
+  const params = { title: 'hello', ...opts.params };
+  const ctl: ExecControl = {
+    callId: 'test',
+    deadline: Date.now() + 30_000,
+    onCommitting: opts.onCommitting ?? (() => true),
+  };
+  return executor.run({ rail, params, ...(opts.profile ? { profile: opts.profile } : {}) }, ctl);
+}
+
+function fixtureRail(steps: unknown[], output: Record<string, unknown> = {}) {
   const commits = steps.some((s) => (s as { commit?: boolean }).commit);
-  const rail = compileRailObject(
+  return compileRailObject(
     {
       name: 'fixture_rail',
       description: 'fixture',
@@ -45,13 +57,6 @@ async function run(steps: unknown[], output: Record<string, unknown> = {}, opts:
     },
     { profiles: null },
   );
-  const params = { title: 'hello', ...opts.params };
-  const ctl: ExecControl = {
-    callId: 'test',
-    deadline: Date.now() + 30_000,
-    onCommitting: opts.onCommitting ?? (() => true),
-  };
-  return executor.run({ rail, params, ...(opts.profile ? { profile: opts.profile } : {}) }, ctl);
 }
 
 const saveSteps = (expectSave: Record<string, unknown>) => [
@@ -376,5 +381,121 @@ describe('added steps (R21): write requests are blocked', () => {
     ]);
     expect(r.error).toBeUndefined();
     expect(site.posts).toEqual(['hello']);
+  });
+});
+
+describe('batch session: the items of a batch share one context', () => {
+  type Seen = Array<{ page: Page; url: string }>;
+  /** Run one item in the session, noting the page it started on and that page's URL at the start. */
+  const item = (ex: Executor, session: ExecSession, rail: CompiledRail, seen: Seen, title = 'hello', callId = 'item') =>
+    ex.run(
+      { rail, params: { title } },
+      {
+        callId,
+        deadline: Date.now() + 30_000,
+        onCommitting: () => true,
+        beforeSteps: async (page) => void seen.push({ page, url: page.url() }),
+      },
+      session,
+    );
+  /** `title` picks the page: "form" has a Save button, "login" does not. */
+  const pick = () => fixtureRail([{ goto: '/{{title}}' }, { wait_for: { visible: { role: 'button', name: 'Save' } }, timeout: '1s' }]);
+
+  it('runs every item on the same page, each starting from a blank page, and closes it at the end', async () => {
+    const rail = fixtureRail(saveSteps({ url_matches: '/item\\?id=\\d+' }));
+    const session = executor.openSession();
+    const seen: Seen = [];
+    try {
+      // listeners are per item: none left behind to answer the next item's dialogs
+      const listeners = () => {
+        const page = seen[0]!.page as unknown as NodeJS.EventEmitter;
+        return [page.listenerCount('dialog'), page.listenerCount('framenavigated')];
+      };
+      expect((await item(executor, session, rail, seen)).error).toBeUndefined();
+      const afterFirst = listeners();
+      for (let i = 0; i < 2; i++) expect((await item(executor, session, rail, seen)).error).toBeUndefined();
+      expect(listeners()).toEqual(afterFirst);
+    } finally {
+      await session.close();
+    }
+    expect(new Set(seen.map((s) => s.page)).size).toBe(1);
+    expect(seen.map((s) => s.url)).toEqual(['about:blank', 'about:blank', 'about:blank']);
+    expect(site.posts).toEqual(['hello', 'hello', 'hello']);
+    expect(seen[0]!.page.isClosed()).toBe(true);
+  });
+
+  it('closes the context when an item fails: the next item starts afresh', async () => {
+    const rail = pick();
+    const session = executor.openSession();
+    const seen: Seen = [];
+    try {
+      expect((await item(executor, session, rail, seen, 'form')).ok).toBe(true);
+      expect((await item(executor, session, rail, seen, 'login')).error?.code).toBe('ASSERTION_FAILED');
+      expect(seen[0]!.page.isClosed()).toBe(true);
+      expect((await item(executor, session, rail, seen, 'form')).ok).toBe(true);
+    } finally {
+      await session.close();
+    }
+    expect(seen[1]!.page).toBe(seen[0]!.page);
+    expect(seen[2]!.page).not.toBe(seen[0]!.page);
+  });
+
+  it("reports each item's own blocked requests", async () => {
+    const rail = fixtureRail([{ goto: '/{{title}}' }]);
+    const session = executor.openSession();
+    const seen: Seen = [];
+    try {
+      expect((await item(executor, session, rail, seen, 'img-out')).blockedRequests).toEqual([site.b]);
+      const next = await item(executor, session, rail, seen, 'form');
+      expect(next).toMatchObject({ ok: true, blockedRequests: [] });
+    } finally {
+      await session.close();
+    }
+    expect(seen[1]!.page).toBe(seen[0]!.page);
+  });
+
+  it('leaves a page that asks "leave this page?" as closing the context would', async () => {
+    const rail = fixtureRail([{ goto: '/leave' }, { fill: { label: 'Draft' }, value: '{{title}}' }]);
+    const session = executor.openSession();
+    const seen: Seen = [];
+    try {
+      for (let i = 0; i < 2; i++) expect((await item(executor, session, rail, seen)).error).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+    // identity only: a deep comparison of Playwright objects walks the whole connection graph and never ends
+    expect(seen[1]!.page).toBe(seen[0]!.page);
+    expect(seen[1]!.url).toBe('about:blank');
+  });
+
+  it('opens a fresh context for a different compiled rail (e.g. after a reload)', async () => {
+    const session = executor.openSession();
+    const seen: Seen = [];
+    try {
+      expect((await item(executor, session, pick(), seen, 'form')).ok).toBe(true);
+      expect((await item(executor, session, pick(), seen, 'form')).ok).toBe(true);
+    } finally {
+      await session.close();
+    }
+    expect(seen[1]!.page).not.toBe(seen[0]!.page);
+    expect(seen[0]!.page.isClosed()).toBe(true);
+  });
+
+  it("saves a trace for the failed item only, from that item's steps", async () => {
+    const tracesDir = mkdtempSync(join(tmpdir(), 'pagerail-traces-'));
+    const traced = new Executor({ trace: true, tracesDir });
+    const rail = pick();
+    const session = traced.openSession();
+    const seen: Seen = [];
+    try {
+      expect((await item(traced, session, rail, seen, 'form', 'c1')).ok).toBe(true);
+      const failed = await item(traced, session, rail, seen, 'login', 'c2');
+      expect(failed.tracePath).toBe(join(tracesDir, 'c2.zip'));
+      expect((await item(traced, session, rail, seen, 'form', 'c3')).ok).toBe(true);
+    } finally {
+      await session.close();
+      await traced.close();
+    }
+    expect(readdirSync(tracesDir)).toEqual(['c2.zip']);
   });
 });

@@ -79,6 +79,33 @@ describe('rail confirmation window', () => {
     expect(await w2.outcome).toBe('closed');
   }, 60_000);
 
+  it('shows the risk floor and what the agent changed against the recorded skeleton', async () => {
+    const w = open({
+      floor: { risk: 'destructive', reasons: ['destructive：第 2 个录制操作发出了 GET /wp-admin/post.php（像是删除操作）'] },
+      skeleton: { built: 'risk: destructive\nsteps: []\n', agent: 'risk: destructive\ndescription: added\nsteps: []\n' },
+    });
+    const p = await w.page();
+    expect(await p.locator('#floor').textContent()).toBe('destructive');
+    expect(await p.locator('#floor-reasons').textContent()).toContain('像是删除操作');
+    expect(await p.locator('#skeleton .add').textContent()).toBe('+ description: added');
+    await p.close();
+    await w.outcome;
+
+    const same = open({ floor: { risk: 'read', reasons: [] }, skeleton: { built: 'a: 1\n', agent: 'a: 1\n' } });
+    const q = await same.page();
+    expect(await q.locator('#floor').textContent()).toContain('没有看到写请求');
+    expect(await q.locator('#skeleton').textContent()).toBe('（没有改动）');
+    await q.close();
+    await same.outcome;
+    // rail put has neither: the sections are left out
+    const put = open();
+    const r = await put.page();
+    expect(await r.locator('#floor-box').count()).toBe(0);
+    expect(await r.locator('#skel-box').count()).toBe(0);
+    await r.close();
+    await put.outcome;
+  }, 60_000);
+
   it('shows control and bidi characters escaped', async () => {
     const w = open({ source: 'description: "safe\u202Eevil"\n' });
     const p = await w.page();

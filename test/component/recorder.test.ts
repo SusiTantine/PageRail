@@ -391,6 +391,10 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       expect(await accept({}, async (p) => {
         await p.locator('#go:not([disabled])').waitFor();
         expect(await p.locator('#steps').textContent()).toContain('录制操作');
+        // the facts PageRail holds: the floor from the recorded POST, and the diff against its own skeleton
+        expect(await p.locator('#floor').textContent()).toBe('write');
+        expect(await p.locator('#floor-reasons').textContent()).toContain('发出了 POST');
+        expect(await p.locator('#skel-box').count()).toBe(1);
         // a click made by a script is not the person's
         await p.evaluate(() => (globalThis as unknown as Doc).document.getElementById('go').click());
         await p.waitForTimeout(300);

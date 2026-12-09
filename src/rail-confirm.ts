@@ -36,6 +36,13 @@ export interface RailReview {
   warnings?: string[];
   /** Further facts, e.g. the trial result. */
   notes?: string[];
+  /**
+   * The rail PageRail itself builds from the recording (recorded rails): shown as a diff against the rail
+   * being confirmed, i.e. what the agent changed.
+   */
+  skeleton?: { built: string; agent: string };
+  /** The lowest risk the recording asks for, and why (recorded requests, the person's marks). */
+  floor?: { risk: string; reasons: string[] };
 }
 
 export interface RailConfirmOptions {
@@ -106,11 +113,13 @@ pre span{display:block;white-space:pre}pre .add{background:#d3f9d8}pre .del{back
 <h1 id="title"></h1>
 <div>站点：<b id="origins"></b>　发起方：<span id="by"></span></div>
 <div id="risk" class="risk"></div>
-<p class="muted">这里显示的都是 PageRail 自己记录和计算的内容（rail 原文、改动、录制时每一步实际发出的请求），不包含 Agent 写的说明。确认无误再点“启用”。</p>
+<p class="muted">这里显示的都是 PageRail 自己记录和计算的内容（rail 原文、改动、录制时每一步实际发出的请求、风险下限），不包含 Agent 写的说明。确认无误再点“启用”。</p>
 <h2>参数</h2><table id="params"></table>
 <div id="steps-box"><h2>步骤</h2><ol id="steps"></ol></div>
 <div id="warn-box"><h2>warning</h2><ul id="warnings" class="warn"></ul></div>
+<div id="floor-box"><h2>风险下限（由录制决定）</h2><div id="floor"></div><ul id="floor-reasons" class="muted"></ul></div>
 <div id="notes-box"><h2>其他</h2><ul id="notes"></ul></div>
+<div id="skel-box"><h2>与 PageRail 从录制生成的骨架相比，Agent 改了哪些地方（绿色为 Agent 新增，红色为去掉）</h2><pre id="skeleton"></pre></div>
 <h2 id="src-title"></h2><pre id="source"></pre>
 <div class="bar">
   <button type="button" id="go" data-decision="go" disabled>启用</button><button type="button" id="cancel" data-decision="cancel" disabled>取消</button>
@@ -137,6 +146,14 @@ pre span{display:block;white-space:pre}pre .add{background:#d3f9d8}pre .del{back
     }
     if (!d.warnings.length) $('warn-box').remove(); else for (const w of d.warnings) add($('warnings'), 'li', w);
     if (!d.notes.length) $('notes-box').remove(); else for (const n of d.notes) add($('notes'), 'li', n);
+    if (!d.floor) $('floor-box').remove();
+    else {
+      $('floor').textContent = d.floor.risk + (d.floor.reasons.length ? '' : '（录制中没有看到写请求，你也没有标注）');
+      for (const r of d.floor.reasons) add($('floor-reasons'), 'li', r);
+    }
+    if (!d.skeleton) $('skel-box').remove();
+    else if (!d.skeleton.some(([op]) => op !== ' ')) add($('skeleton'), 'span', '（没有改动）');
+    else for (const [op, line] of d.skeleton) add($('skeleton'), 'span', op + ' ' + line, op === '+' ? 'add' : op === '-' ? 'del' : '');
     $('src-title').textContent = d.diff ? '与当前版本相比的改动（绿色为新增，红色为删除）' : 'rail 原文';
     for (const [op, line] of d.lines) add($('source'), 'span', op + ' ' + line, op === '+' ? 'add' : op === '-' ? 'del' : '');
     window.__pagerailSetButtons(true);
@@ -166,6 +183,8 @@ export async function confirmRail(review: RailReview, opts: RailConfirmOptions =
     notes: (review.notes ?? []).map(escapeUnsafe),
     diff: review.previous !== undefined,
     lines: lines.map(([op, line]) => [op, escapeUnsafe(line ?? '')]),
+    floor: review.floor ? { risk: escapeUnsafe(review.floor.risk), reasons: review.floor.reasons.map(escapeUnsafe) } : null,
+    skeleton: review.skeleton === undefined ? null : lineDiff(review.skeleton.built, review.skeleton.agent).map((x) => [x.op, escapeUnsafe(x.line)]),
   };
 
   const browser = await chromium.launch({ headless: opts.headless ?? false, ...(opts.channel ? { channel: opts.channel } : {}) });

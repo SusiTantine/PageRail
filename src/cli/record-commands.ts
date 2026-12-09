@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { profileStatePath } from '../auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../paths.js';
@@ -442,12 +443,37 @@ export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptI
     };
   });
   const previous = existsSync(out) ? readFileSync(out, 'utf8') : undefined;
+  // the facts PageRail itself holds: the risk floor, and the skeleton it builds from the authoritative recording
+  const { meta, recording } = c.record;
+  const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
+  for (const m of recording.marks ?? []) {
+    if (RISK_ORDER.indexOf(m.risk) > RISK_ORDER.indexOf(floor.risk)) floor.risk = m.risk;
+    floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
+  }
+  if (RISK_ORDER.indexOf(meta.risk) > RISK_ORDER.indexOf(floor.risk)) {
+    floor.risk = meta.risk;
+    floor.reasons.unshift(`${meta.risk}：录制时指定`);
+  }
+  let skeleton: { built: string; agent: string } | undefined;
+  if (!opts.baseline) {
+    try {
+      // both sides through the same serializer: only content differences show, not formatting or comments
+      const built = buildRail(recording, {
+        name, risk: c.rail.doc.risk, ...(meta.site ? { site: meta.site } : {}), ...(meta.auth_profile ? { authProfile: meta.auth_profile } : {}),
+      });
+      skeleton = { built: stringifyYaml(built.doc), agent: stringifyYaml(parseYaml(c.source)) };
+    } catch {
+      /* nothing to compare with */
+    }
+  }
   say(`将打开窗口展示 rail ${name}；在窗口里点击“启用”之前不会写入。`);
   const outcome = await io.confirm(
     {
       rail: c.rail, source: c.source, ...(previous !== undefined ? { previous } : {}), startedBy: tty ? 'terminal' : 'agent', steps,
       warnings: c.diagnostics.filter((d) => d.level === 'warning').map((d) => formatDiagnostic(d).trim()),
-      notes: [tried, `录制时指定的风险：${c.record.meta.risk}`],
+      notes: [tried],
+      floor,
+      ...(skeleton !== undefined ? { skeleton } : {}),
     },
   );
   if (outcome !== 'confirmed') {

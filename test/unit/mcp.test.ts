@@ -88,7 +88,7 @@ describe('tools/call', () => {
     const r = await client.callTool({ name: 'demo_create', arguments: { title: 'mcp' } });
     expect(r.isError).toBe(true);
     expect(r.structuredContent).toMatchObject({ status: 'PENDING_APPROVAL', error: { code: 'COLLISION_PENDING' } });
-    expect((r.structuredContent as { error: { message: string } }).error.message).toMatch(/pagerail approve [0-9A-Z]{8}/);
+    expect((r.structuredContent as { error: { message: string } }).error.message).toMatch(/审批 [0-9A-Z]{8}.*pagerail review/);
   });
 
   it('sends progress notifications when asked', async () => {

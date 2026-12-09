@@ -29,8 +29,6 @@ export interface BatchRequest {
 export interface BatchDeps {
   rail: CompiledRail | undefined;
   call: (params: unknown, onProgress: (done: number, total: number) => void) => Promise<CallResult>;
-  /** Pending approvals are reviewed with `pagerail review` (otherwise `pagerail approve`). */
-  approvalReview: boolean;
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -87,9 +85,7 @@ export async function runBatch(req: BatchRequest, deps: BatchDeps): Promise<Batc
     const parts = [`共 ${total} 项：成功 ${batch.succeeded}，待审批 ${batch.pending_approval}，被拒绝 ${batch.rejected}，失败 ${batch.failed}，未执行 ${batch.not_run}。`];
     if (stopped) parts.push(stopped.message);
     if (batch.pending_approval) {
-      parts.push(deps.approvalReview
-        ? '待审批的项没有执行：这一批其余操作都做完后运行 pagerail review，让用户逐条审批，再把用户同意的项各自带上 _approval_id、用原参数重新批量调用。'
-        : '待审批的项没有执行：请让用户在终端用 pagerail approve 批准，再把批准的项各自带上 _approval_id、用原参数重新批量调用。');
+      parts.push('待审批的项没有执行：这一批其余操作都做完后运行 pagerail review，让用户逐条审批，再把用户同意的项各自带上 _approval_id、用原参数重新批量调用。');
     }
     if (batch.rejected) parts.push('被拒绝的项见各自的 error。');
     batch.message = parts.join('');

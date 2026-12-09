@@ -143,7 +143,7 @@ describe('collisions and approvals', () => {
   });
 
   it('with batch review, a call needing approval is recorded and the agent carries on; a retry before the decision keeps waiting', async () => {
-    const { call, approve, exec } = setup({ approvalReview: true });
+    const { call, approve, exec } = setup();
     const pending = await call('demo_delete', { title: 'x' });
     expect(code(pending)).toBe('APPROVAL_REQUIRED');
     const id = pending.approval?.id as string;
@@ -174,9 +174,12 @@ describe('collisions and approvals', () => {
     expect(store.getApproval(a?.id as string)?.expires_at).toBe(t0 + 3_600_000);
   });
 
-  it('without an approval window, the user is told to approve in a terminal', async () => {
+  it('points the user at the review window: no command approves by itself', async () => {
     const { call } = setup();
-    expect((await call('demo_delete', { title: 'x' })).error?.message).toMatch(/pagerail approve [0-9A-Z]{8}/);
+    const msg = (await call('demo_delete', { title: 'x' })).error?.message ?? '';
+    expect(msg).toMatch(/审批 [0-9A-Z]{8}/);
+    expect(msg).toContain('pagerail review');
+    expect(msg).not.toContain('pagerail approve');
   });
 
   it('an approval is bound to its parameters', async () => {

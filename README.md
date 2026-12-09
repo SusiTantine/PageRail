@@ -3,7 +3,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `pending` / `approve` / `deny`。注入对比实验尚未实现。
+**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验尚未实现。
 
 ---
 
@@ -228,13 +228,15 @@ PageRail 按顺序逐条执行，每一条的规则和单独调用完全一样�
 `skills/pagerail/SKILL.md` 是给 Agent 的使用约定（调用 rail、批量调用、批量审批、登录失效、录制与启用时需要你同意等）。把 `skills/pagerail` 目录复制到 Agent 的 skills 目录即可，
 例如 WorkBuddy 的 `~/.workbuddy/skills/`、Claude Code 的 `~/.claude/skills/`。
 
-习惯终端的话，也可以不用窗口（只能在交互式终端中运行）：
+终端里只能查看和拒绝，**不能批准**：
 
 ```bash
 npx tsx src/cli/index.ts pending            # 查看待审批项
-npx tsx src/cli/index.ts approve K7Q2M9XD   # 查看参数与冲突对象的实时状态，输入 y 确认
 npx tsx src/cli/index.ts deny K7Q2M9XD      # 拒绝
 ```
+
+批准只能在审批窗口里点击。早期版本的 `pagerail approve` 已删除：它靠"是否在交互式终端中运行"来判断是不是人在操作，
+而能执行命令的 Agent（Claude Code、Cursor 等）可以伪造终端，自己批准自己。
 
 ### 测试
 

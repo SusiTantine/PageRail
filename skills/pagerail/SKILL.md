@@ -35,7 +35,7 @@ PageRail 把固定的网页操作做成 MCP 工具（每个 rail 一个）。命
    - `approved`：用原来完全相同的参数加 `_approval_id` 重试（1 小时内有效）。多项时放进一次批量调用，每项带各自的 `_approval_id`。
    - `denied`：不要重试，告诉用户。
    - `pending`：用户还没处理（`note` 说明是否需要重新选择），告诉用户，需要时再运行 `pagerail review`。
-4. 不要替用户审批：不运行 `pagerail approve` / `deny`，不操作审批窗口，不修改 PageRail 的数据文件。
+4. 不要替用户审批：不运行 `pagerail deny`，不操作审批窗口，不修改 PageRail 的数据文件（`~/.pagerail/`）。
 
 ## 其他结果
 

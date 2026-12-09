@@ -49,12 +49,6 @@ export interface GatewayOptions {
   /** Extra time allowed past the execution deadline before the Gateway gives up waiting. */
   execGraceMs: number;
   now: () => number;
-  /**
-   * Approvals are reviewed in batches (`pagerail review`, approval-window.ts): they are collected while the
-   * agent works through its batch and reviewed together at the end. Without it the user is pointed at
-   * `pagerail approve` in a terminal.
-   */
-  approvalReview?: boolean;
 }
 
 export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
@@ -115,7 +109,6 @@ export class Gateway {
     try {
       return await runBatch(req, {
         rail,
-        approvalReview: Boolean(this.opts.approvalReview),
         call: (params, onProgress) => this.call({
           rail: req.rail, params, origin: req.origin, onProgress, ...(req.signal ? { signal: req.signal } : {}), ...(session ? { session } : {}),
         }),
@@ -345,16 +338,14 @@ export class Gateway {
   private pendingResult(r: CallResult, a: ApprovalRow, reasons: ApprovalReason[], conflict: CallRow | null, stillWaiting = false): CallResult {
     const collision = reasons.includes('collision');
     const why = `${collision ? '相同操作正在进行、刚刚成功过或上次结果不明' : '破坏性操作'}，需要用户确认。`;
-    const how = this.opts.approvalReview
-      ? `已记录为待审批（审批 ${a.id}），没有执行。先继续处理这一批里的其余操作；全部做完后运行 pagerail review，`
-        + `由用户在弹出的窗口里逐条同意或拒绝，再对用户同意的操作带 _approval_id 重试。`
-      : `请让用户在终端执行：pagerail approve ${a.id}，批准后带 _approval_id 重试。`;
+    // Approvals are reviewed in batches (`pagerail review`, approval-window.ts): only the person's clicks in
+    // that window approve anything; there is no command that approves by itself.
+    const how = `已记录为待审批（审批 ${a.id}），没有执行。先继续处理这一批里的其余操作；全部做完后运行 pagerail review，`
+      + `由用户在弹出的窗口里逐条同意或拒绝，再对用户同意的操作带 _approval_id 重试。`;
     r.error = {
       code: collision ? 'COLLISION_PENDING' : 'APPROVAL_REQUIRED',
       message: stillWaiting
-        ? (this.opts.approvalReview
-          ? `用户还没有处理这条审批（${a.id}），没有执行。请运行 pagerail review 让用户审批，用户同意后再重试。`
-          : `用户还没有批准这次操作。${how}`)
+        ? `用户还没有处理这条审批（${a.id}），没有执行。请运行 pagerail review 让用户审批，用户同意后再重试。`
         : `${why}${how}`,
     };
     r.approval = { id: a.id, reasons, expires_at: iso(a.expires_at) };

@@ -58,7 +58,7 @@ type Doc = { document: { querySelector(s: string): { click(): void } } };
 function setup() {
   const store = new Store(openDb(join(mkdtempSync(join(tmpdir(), 'pagerail-aw-')), 'state.db')), 'proc-A', { leaseMs: 15_000 });
   const exec = new FakeExecutor();
-  const gw = new Gateway(RAILS, store, exec, () => undefined, null, { pollMs: 10, queueWaitMs: 1_000, approvalReview: true });
+  const gw = new Gateway(RAILS, store, exec, () => undefined, null, { pollMs: 10, queueWaitMs: 1_000 });
   cleanups.push(() => gw.close());
   const call = (rail: string, params: Record<string, unknown>) => gw.call({ rail, params, origin: 'mcp' });
   /** Start a review round; `page()` resolves with its window once the list is shown. */

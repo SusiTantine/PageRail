@@ -45,7 +45,7 @@ describe.skipIf(!enabled)('MCP over stdio + WordPress', () => {
   const home = mkdtempSync(join(tmpdir(), 'pagerail-mcp-home-'));
   let client: Client;
 
-  /** What the human does with `pagerail approve` (interactive in real life). */
+  /** What the human does in the `pagerail review` window (clicks in real life). */
   function approve(id: string): void {
     const store = new Store(openDb(join(home, 'state.db')), 'human');
     const a = store.getApproval(id);

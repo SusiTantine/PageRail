@@ -33,8 +33,8 @@ Draft · 2026-11-29
 │                     ▼ 读写                                              │
 │            ~/.pagerail/state.db（SQLite, WAL）                           │
 │                     ▲ 读写                                              │
-│  ┌──── 进程 C：pagerail approve / deny / pending ────┐                  │
-│  │ 审批的终端方式（备用，需要交互式 TTY）             │                  │
+│  ┌──── 进程 C：pagerail review / pending / deny ─────┐                  │
+│  │ 审批窗口（只认用户点击）；pending 只读，deny 只拒绝│                  │
 │  └───────────────────────────────────────────────────┘                  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -52,7 +52,7 @@ SQLite 自带跨进程锁和原子事务。
 | Executor | 用 Playwright 执行 `CompiledRail`：建 context、加载登录态、域名锁、逐步执行与断言、提取输出 | playwright |
 | Store | SQLite 封装：calls、executor_lock、approvals、rate_events | better-sqlite3 |
 | MCP Adapter | 把每个 rail 注册为一个 tool，把 Gateway 结果转成 MCP `CallToolResult` | @modelcontextprotocol/sdk（低层 `Server`） |
-| CLI | `run / login / approve / deny / pending / check / record / mcp` | commander |
+| CLI | `run / login / review / deny / pending / check / record / mcp` | commander |
 | Recorder | 有头浏览器 + 注入脚本记录操作 → 生成 rail.yaml 草稿 | playwright |
 
 **依赖方向**：MCP Adapter / CLI → Gateway → Executor、Store；Spec Compiler 被所有入口使用。
@@ -231,14 +231,15 @@ interface Gateway {
      窗口中的审批全部过期。"暂不处理"的项保持 pending，下次运行 `pagerail review` 时再出现。
   6. 命令结束时在 stdout 最后一行输出 JSON：`outcome`（`submitted` / `closed` / `none`）与每条审批的 `approval_id`、`rail`、`reasons`、`params`（脱敏）、`status`、`note`。
      `approved` 用原参数带 `_approval_id` 重试；`denied` 不要重试；`pending` 表示用户还没处理。没有待审批项时不开窗口，直接输出 `none`。
-  7. 运行在没有桌面的环境时窗口无法打开，可以改用终端的 `pagerail pending` / `approve` / `deny`。
+  7. 没有终端里的批准命令：`pagerail pending` 只列出待审批项，`pagerail deny` 只能拒绝（拒绝只会让操作更保守）。
+     以前的 `pagerail approve` 已删除：它靠"是否在交互式终端"判断是不是人在操作，而带 shell 的 Agent 可以伪造终端（伪终端、`script` 等），见 [威胁模型](threat-model.md)。
   8. 仓库中的 `skills/pagerail/SKILL.md` 是给 Agent 的使用约定：遇到待审批继续处理其余操作，一批做完后在后台运行 `pagerail review`，按结果重试，不替用户审批。
-- **`pagerail approve` / `deny`**：终端方式（备用），展示同样的内容，输入 `y` 确认；只能在交互式终端运行，否则 Agent 可以直接调用它替用户批准。可以和 `pagerail review` 混用，处理的是同一份待审批项。
+- **`pagerail deny`**：在终端里拒绝一条待审批项。没有对应的终端批准命令，批准只能在审批窗口里点击。
 - **使用审批**：Agent 带 `_approval_id` 重试，须满足存在、`approved`、`rail` 与 `params_hash` 相同、未过期。入队前只读检查；入队事务内再次检查并核销为 `used`（单次有效）。
 - **退回审批**：使用该审批的调用最终为 `abandoned` 或 `failed_none`（确定没做成、也没有副作用）时，在同一事务内把审批从 `used` 退回 `approved`（未过期的前提下）。
 - **拒绝冷却**：拒绝（窗口中的"拒绝"或 `pagerail deny`）之后 10 分钟内，同一 `rail + params_hash` 的调用直接返回 `APPROVAL_DENIED`，不再生成新的待审批项。
-- **为什么 Agent 不能自己批准**：MCP 服务不暴露任何审批相关的 tool；`pagerail review` 只打开窗口、输出状态，本身不能批准。审批只能由用户在审批窗口中点击，或在交互式终端中输入 `y` 写入。
-  前提：Agent 不直接改写 `~/.pagerail/state.db`、不伪造终端。能在宿主机上执行命令的 Agent 在技术上做得到，这一点由 Agent 宿主的权限设置约束，PageRail 自身无法阻止。
+- **为什么 Agent 不能自己批准**：MCP 服务不暴露任何审批相关的 tool；`pagerail review` 只打开窗口、输出状态，本身不能批准。审批只能由用户在审批窗口中点击写入；没有任何命令能自行批准。
+  前提：Agent 不直接改写 `~/.pagerail/state.db`、不模拟系统级鼠标点击。能在宿主机上执行命令的 Agent 在技术上做得到，这一点由 Agent 宿主的权限设置约束（见 [威胁模型](threat-model.md) 的 Agent 端配置），PageRail 自身无法阻止。
 
 **(5) 排队与执行锁**
 
@@ -430,7 +431,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail login <profile>` | 有头浏览器手动登录并保存登录态 |
 | `pagerail review` | 打开审批窗口，列出所有待审批项，用户逐条决定后输出每条的状态（JSON）；由 Agent 在一批操作做完后运行 |
 | `pagerail pending` | 列出待审批项 |
-| `pagerail approve <id>` / `deny <id>` | 审批的终端方式（备用）：展示详情（含冲突对象实时状态）并要求交互确认（非 TTY 直接拒绝）。通常用 `pagerail review` 的审批窗口处理 |
+| `pagerail deny <id>` | 在终端里拒绝一条待审批项。批准只能在 `pagerail review` 的审批窗口里点击，没有终端批准命令 |
 | `pagerail mcp` | 启动 MCP stdio 服务；需要审批的调用先记录为待审批，由 `pagerail review` 统一审阅 |
 | `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
 | `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
@@ -684,7 +685,7 @@ interface BatchResult {
 | `approvals` | id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, waived_call_ids, status, created_at, decided_at, expires_at, used_by |
 | `rate_events` | rail, at, code |
 
-`approvals` 记录 `key_hash` 与 `window_ms`，是为了让 `pagerail approve` 能独立算出冲突对象的**实时**状态，而不必重新编译 rail。
+`approvals` 记录 `key_hash` 与 `window_ms`，是为了让审批窗口（`pagerail review`）能独立算出冲突对象的**实时**状态，而不必重新编译 rail。
 
 所有涉及判断后写入的操作都使用 `db.transaction(...).immediate()`（即 `BEGIN IMMEDIATE`）。
 better-sqlite3 的事务函数必须是同步的，因此事务内只做数据库读写，不做任何 `await`；默认忙等待超时 5 秒。
@@ -738,7 +739,7 @@ PageRail/
 | 状态存储 | SQLite | 审批、队列、碰撞判断都需要跨进程；事务保证原子性 | 引入原生依赖 |
 | 崩溃恢复 | 租约 + CAS | 多进程下区分"已死"与"还活着"；租约丢失的进程无法再提交 | 需要定时续期 |
 | MCP 传输 | 仅 stdio | 不开端口就没有网络攻击面 | 不能远程使用 |
-| 审批通道 | 一批做完后在有头浏览器的审批窗口中逐条审阅（终端 `approve` 备用） | 不需要终端，一次看完一批；只认真实点击，与 Agent 的 MCP 通道分离 | 需要能在用户桌面上开窗口；Agent 若能改写本地状态库则可绕过，靠 Agent 宿主的权限约束 |
+| 审批通道 | 一批做完后在有头浏览器的审批窗口中逐条审阅（没有终端批准命令） | 不需要终端，一次看完一批；只认真实点击，与 Agent 的 MCP 通道分离 | 需要能在用户桌面上开窗口；Agent 若能改写本地状态库则可绕过，靠 Agent 宿主的权限约束 |
 | 定位方式 | 语义定位为主，CSS 需显式且有 warning | 对样式改版更稳；参数以字面量传入，无转义问题 | 依赖页面可访问性标注质量 |
 | 演示站交互 | 走 UI 而非 REST API | WordPress 是"没有 API 的内部系统"的替身 | 比调 API 脆弱，正好用来展示 fail-stop |
 

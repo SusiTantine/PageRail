@@ -90,7 +90,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     },
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
-    { approvalReview: true, ...opts.gateway },
+    { ...opts.gateway },
   );
 
   const rt: Runtime = {

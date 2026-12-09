@@ -2,7 +2,6 @@
 /** PageRail CLI (architecture.md 4.5). */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Command } from 'commander';
 import { chromium } from 'playwright';
@@ -19,7 +18,6 @@ import { findSite, loadSites } from '../sites.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
 import { registerRecordCommands } from './record-commands.js';
-import type { CallRow } from '../store/db.js';
 
 const program = new Command();
 program.name('pagerail').description('Turn fixed web operations into safe, on-rails tools for AI agents');
@@ -151,19 +149,7 @@ browserOptions(program.command('mcp'))
   });
 
 // ---------------------------------------------------------------- approvals
-const STATE_LABEL: Record<string, string> = {
-  queued: '排队中',
-  running: '执行中',
-  committing: '提交中',
-  succeeded: '已成功',
-  failed_unknown: '结果不明（可能已生效）',
-};
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : '-');
-
-function describeConflict(c: CallRow): string {
-  const data = c.data_json ? `，结果 ${displayJson(JSON.parse(c.data_json))}` : '';
-  return `  - ${c.call_id}：${STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${data}`;
-}
 
 program
   .command('pending')
@@ -206,58 +192,9 @@ program
   });
 
 program
-  .command('approve')
-  .argument('<id>', 'approval id')
-  .description('review and approve a pending operation (interactive terminal only)')
-  .action(async (raw: string) => {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      console.error('pagerail approve 必须由用户本人在交互式终端中运行。');
-      process.exitCode = 2;
-      return;
-    }
-    const id = normalizeApprovalId(raw);
-    const store = openStore();
-    try {
-      const a = id ? store.getApproval(id) : undefined;
-      const now = Date.now();
-      if (!a) return void (console.error('找不到这条审批。'), (process.exitCode = 1));
-      if (a.status !== 'pending' || a.expires_at <= now) return void (console.error(`这条审批当前状态为 ${a.status}，无法批准。`), (process.exitCode = 1));
-
-      const reasons = JSON.parse(a.reasons) as string[];
-      const conflicts = store.liveConflicts(a, now);
-      console.log(`审批 ${a.id}`);
-      console.log(`  rail：${a.rail}`);
-      console.log(`  原因：${reasons.map((r) => (r === 'destructive' ? '破坏性操作' : '重复操作（碰撞）')).join('、')}`);
-      console.log(`  参数：${displayJson(JSON.parse(a.params_preview))}`);
-      console.log(`  参数哈希：${a.params_hash.slice(0, 16)}`);
-      if (reasons.includes('collision')) {
-        console.log(conflicts.length ? '  当前冲突的调用（实时状态）：' : '  当前已没有冲突的调用。');
-        for (const c of conflicts) console.log(describeConflict(c));
-      }
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await rl.question('确认批准这次操作？输入 y 确认，其他任意输入取消：');
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'y') return void console.log('已取消，未做任何更改。');
-
-      const now2 = Date.now();
-      const shown = conflicts.map((c) => c.call_id).sort().join(',');
-      const live = store.liveConflicts(a, now2).map((c) => c.call_id);
-      if ([...live].sort().join(',') !== shown) {
-        console.error('冲突状态在你确认期间发生了变化，请重新运行 pagerail approve 查看最新情况。');
-        process.exitCode = 1;
-        return;
-      }
-      if (!store.approve(a.id, live, now2)) return void (console.error('批准失败：审批已不是待审批状态。'), (process.exitCode = 1));
-      console.log(`已批准，1 小时内有效。请让 Agent 带上 _approval_id=${a.id} 重试同一操作。`);
-    } finally {
-      store.db.close();
-    }
-  });
-
-program
   .command('deny')
   .argument('<id>', 'approval id')
-  .description('deny a pending operation')
+  .description('deny a pending operation (approving is only possible in the review window: pagerail review)')
   .action((raw: string) => {
     const id = normalizeApprovalId(raw);
     const store = openStore();

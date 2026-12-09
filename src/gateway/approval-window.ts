@@ -9,8 +9,7 @@
  * operation and submits; the command then prints the state of each approval and exits.
  *
  * Only the person's clicks count (browser-confirm.ts): choices and the submit are recorded on trusted
- * clicks only. Approving re-reads the conflicts and waives exactly the ones shown, as `pagerail approve`
- * does; when they changed, that operation is shown again with a notice and the window waits for another
+ * clicks only. Approving re-reads the conflicts and waives exactly the ones shown; when they changed, that operation is shown again with a notice and the window waits for another
  * submit. The window is its own visible browser, whether or not rails run headless.
  */
 import { type Page, chromium } from 'playwright';
@@ -238,7 +237,7 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
         } else if (choice === 'approve') {
           const fresh = store.getApproval(a.id);
           if (!fresh || fresh.status !== 'pending') continue;
-          // as `pagerail approve`: waive exactly the conflicts the person saw
+          // waive exactly the conflicts the person saw
           const live = store.liveConflicts(fresh, t).map((c) => c.call_id).sort();
           if (live.join(',') !== (seen.get(a.id) ?? []).join(',')) {
             notes.set(a.id, '之前的相同操作在你审阅期间有了变化，请查看最新情况后重新选择。');

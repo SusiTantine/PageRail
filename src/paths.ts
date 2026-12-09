@@ -9,7 +9,10 @@ export function pagerailHome(): string {
 export const paths = {
   profilesDir: () => join(pagerailHome(), 'profiles'),
   profileConfig: (name: string) => join(pagerailHome(), 'profiles', `${name}.yaml`),
-  profileState: (name: string) => join(pagerailHome(), 'profiles', `${name}.state.json`),
+  /** Encrypted login state (auth-state.ts). */
+  profileState: (name: string) => join(pagerailHome(), 'profiles', `${name}.state.enc`),
+  /** Plaintext login state written by older versions; encrypted and removed on first use. */
+  profileStateLegacy: (name: string) => join(pagerailHome(), 'profiles', `${name}.state.json`),
   stateDb: () => join(pagerailHome(), 'state.db'),
   auditDir: () => join(pagerailHome(), 'audit'),
   tracesDir: () => join(pagerailHome(), 'traces'),

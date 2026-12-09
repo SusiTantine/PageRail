@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { type FSWatcher, mkdirSync, readFileSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
+import { profileStatePath } from './auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions } from './gateway/gateway.js';
@@ -86,7 +87,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     executor,
     (name) => {
       const profile = profiles.get(name);
-      return profile ? { profile, statePath: paths.profileState(name) } : undefined;
+      return profile ? { profile, statePath: profileStatePath(name) } : undefined;
     },
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)

@@ -16,6 +16,7 @@ import { describeLocator, toLocator } from '../executor/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
+import { resolveStorageState } from '../auth-state.js';
 import { proxyLaunchOptions } from '../proxy.js';
 
 export type ActionKind = 'goto' | 'click' | 'dblclick' | 'hover' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'upload' | 'extract';
@@ -320,7 +321,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     ...proxyLaunchOptions(),
   });
   const context = (await browser.newContext({
-    ...(opts.storageStatePath ? { storageState: opts.storageStatePath } : {}),
+    ...(opts.storageStatePath ? { storageState: await resolveStorageState(opts.storageStatePath, opts.allowedOrigins) } : {}),
     serviceWorkers: 'block',
     acceptDownloads: false,
     viewport: { width: 1280, height: 800 }, // same as the Executor: responsive layouts must match

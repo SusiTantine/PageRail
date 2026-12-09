@@ -468,7 +468,7 @@ locale: en-US
 login_url_pattern: "/wp-login\\.php"   # 任何一步之后命中即 AUTH_EXPIRED
 ```
 
-`wp_admin.state.json` 由 `pagerail login wp_admin` 生成，不手写、不入库（`.gitignore`）。
+`wp_admin.state.enc` 由 `pagerail login wp_admin` 生成：只含该站点的 cookie，用系统凭据存储中的密钥加密，不手写、不入库。
 
 ## 10. 站点表
 

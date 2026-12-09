@@ -243,7 +243,7 @@ interface Gateway {
 
 **(5) 排队与执行锁**
 
-- **入队前先确认登录态存在**：rail 声明了 `auth_profile` 而对应的 storageState 文件不存在时，直接返回 `AUTH_EXPIRED`（`side_effect: none`），不占用队列。
+- **入队前先确认登录态存在**：rail 声明了 `auth_profile` 而对应的登录态文件不存在时，直接返回 `AUTH_EXPIRED`（`side_effect: none`），不占用队列。
 - **队列在 SQLite 中**：`queued` 状态的调用记录就是队列，跨进程共享。全局排队数上限 5，超出返回 `BUSY`。
 - **执行锁**：`executor_lock` 表中只有一行，记录持有者与租约。进程只有在持有锁、且自己的调用是全局最早的 `queued` 记录时，才能把它改为 `running` 并开始执行（全局 FIFO）。等待中的进程每 200 ms 检查一次。
 - 串行是有意为之：演示站只有一个登录会话，且串行彻底避免了并发争用问题。
@@ -324,12 +324,17 @@ interface ExecResult {
   - 弹窗应答、导航记录、域名锁的拦截记录都按项重置，不会带到下一项；cookie、localStorage、sessionStorage 保留。
   - 某一项没有成功（含超时、执行器崩溃）就关闭 context，绝不在状态不明的页面上继续；rail 热重载或登录配置变化时也另开一个。
   - trace 按项分段（`tracing.startChunk` / `stopChunk`），仍只保存失败那一项的。
-- context 选项：`storageState: <profile>`、`serviceWorkers: 'block'`（`context.route` 看不到 Service Worker 发出的请求）、
+- context 选项：`storageState`（解密到内存中的对象，只含该 rail `allowed_origins` 能收到的 cookie）、`serviceWorkers: 'block'`（`context.route` 看不到 Service Worker 发出的请求）、
   `acceptDownloads: false`、固定 viewport、`locale` 取自 profile。
   注意：`locale` 只影响浏览器语言，WordPress 后台语言由站点 / 用户设置决定，演示环境在初始化数据中固定为英文。
 
 **登录态（auth profile）**
-- `pagerail login wp_admin`：打开**有头**浏览器，用户手动登录，关闭后保存 storageState 到 `~/.pagerail/profiles/wp_admin.state.json`。
+- `pagerail login wp_admin`：打开**有头**浏览器，用户手动登录，关闭后保存登录态到 `~/.pagerail/profiles/wp_admin.state.enc`（`src/auth-state.ts`）：
+  - 只保留 profile `origin` 能收到的 cookie（按 RFC 6265 的域名匹配）和该 origin 的 localStorage；
+  - AES-256-GCM 加密，密钥随机生成，保存在系统凭据存储里（`@napi-rs/keyring`，服务名 `pagerail`）；没有凭据存储的环境用 `PAGERAIL_STATE_KEY`（32 字节 base64）；
+  - 先写临时文件再改名，权限 0600，Windows 上用 ACL 只授权当前用户；
+  - 使用时解密成对象直接交给 `browser.newContext`，不落明文临时文件。旧版本留下的明文 `<name>.state.json` 在第一次使用时加密并删除。
+  - 加密防的是文件被直接读取、备份或同步出去；同一系统用户下的程序仍能向凭据存储要密钥，所以带 shell 的 Agent 还要靠 Agent 端的权限设置拦住。
 - profile 配置 `~/.pagerail/profiles/wp_admin.yaml` 声明 `origin`、`locale`、`login_url_pattern`（如 `/wp-login\.php`）。
 - 每一步执行后检查当前 URL，匹配 `login_url_pattern` 即判定 `AUTH_EXPIRED` 并停止。**PageRail 从不自动输入账号密码**。
 
@@ -675,7 +680,7 @@ interface BatchResult {
   state.db                 # SQLite (WAL)
   profiles/
     wp_admin.yaml          # origin / locale / login_url_pattern
-    wp_admin.state.json    # Playwright storageState（敏感，文件权限 600）
+    wp_admin.state.enc     # 加密的登录态（只含该站点 cookie，仅当前用户可读）
   audit/2026-11-29.jsonl
   traces/<call_id>.zip     # 失败轨迹（敏感）
 ```

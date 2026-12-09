@@ -6,6 +6,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Browser, type BrowserContext, type Dialog, type Frame, type Page, chromium, errors } from 'playwright';
+import { resolveStorageState } from '../auth-state.js';
 import { type ErrorCode, RailError } from '../errors.js';
 import { paths } from '../paths.js';
 import { proxyLaunchOptions } from '../proxy.js';
@@ -190,7 +191,8 @@ export class Executor {
   private async openContext(input: ExecInput): Promise<OpenContext> {
     const browser = await this.getBrowser();
     const context: BrowserContext = await browser.newContext({
-      ...(input.storageStatePath ? { storageState: input.storageStatePath } : {}),
+      // decrypted into memory, and only the cookies of the rail's own sites (auth-state.ts)
+      ...(input.storageStatePath ? { storageState: await resolveStorageState(input.storageStatePath, input.rail.doc.allowed_origins) } : {}),
       serviceWorkers: 'block',
       acceptDownloads: false,
       viewport: { width: 1280, height: 800 },

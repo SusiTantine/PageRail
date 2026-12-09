@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** PageRail CLI (architecture.md 4.5). */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Command } from 'commander';
@@ -10,6 +10,7 @@ import { displayJson } from '../display.js';
 import { reviewApprovals } from '../gateway/approval-window.js';
 import { normalizeApprovalId } from '../gateway/ids.js';
 import { createMcpServer } from '../mcp/server.js';
+import { saveProfileState } from '../auth-state.js';
 import { paths } from '../paths.js';
 import { proxyLaunchOptions } from '../proxy.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
@@ -381,16 +382,9 @@ program
     await browser.close().catch(() => {});
     if (!finalState) throw new Error('未能读取登录态');
 
-    const statePath = paths.profileState(name);
-    writeFileSync(statePath, JSON.stringify(finalState, null, 2), { mode: 0o600 });
-    try {
-      chmodSync(statePath, 0o600);
-    } catch {
-      /* not supported on every platform */
-    }
-    const host = new URL(profile.origin).hostname;
-    const n = finalState.cookies.filter((c) => host.endsWith(c.domain.replace(/^\./, ''))).length;
-    console.log(`已保存登录态到 ${statePath}（该站点 cookie ${n} 个）`);
+    // only this site's cookies, encrypted with a key kept in the system credential store (auth-state.ts)
+    const saved = await saveProfileState(name, finalState, profile.origin);
+    console.log(`已加密保存登录态到 ${saved.file}（该站点 cookie ${saved.cookies} 个；其他站点的 cookie 没有保存）`);
   });
 
 // ---------------------------------------------------------------- record / draft

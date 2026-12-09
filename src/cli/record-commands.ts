@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
+import { profileStatePath } from '../auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
@@ -116,7 +117,7 @@ export function registerRecordCommands(program: Command): void {
           );
         }
         profile = loadProfile(opts.profile);
-        statePath = paths.profileState(opts.profile);
+        statePath = profileStatePath(opts.profile);
         if (!existsSync(statePath)) throw new Error(`profile "${opts.profile}" 还没有登录态，请先运行 pagerail login ${opts.profile}`);
       }
       const extra = [...(profile ? [profile.origin] : []), ...opts.allowOrigin].map((o) => new URL(o).origin);
@@ -305,7 +306,7 @@ export function registerRecordCommands(program: Command): void {
         let statePath: string | undefined;
         if (rail.doc.auth_profile) {
           profile = loadProfile(rail.doc.auth_profile);
-          statePath = paths.profileState(rail.doc.auth_profile);
+          statePath = profileStatePath(rail.doc.auth_profile);
         }
         const confirm = trialNeedsConfirmation(rail, c.grounding, c.record.recording);
         say(confirm

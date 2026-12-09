@@ -150,7 +150,8 @@ ${meta.risk === 'read' ? '写操作试跑的要求（仅在上面的例外情况
 3. 写好 NOTES.md 和 trial.json。
 4. 按上面"试跑"的要求试跑，根据结果修改（有补充步骤时必须试跑）。
 5. 启用：先在对话里向作者说明这个 rail 做什么、风险等级、参数、哪些步骤会改动数据、补充了哪些步骤、试跑结果（没试跑或试跑后又改过要明说），以及 NOTES.md 里需要作者知道的取舍；
-   **作者明确同意后**运行 \`${acceptCmd}\`。它会重新做全部检查，通过后把 rail 写入 \`rails/\`，stdout 最后一行是 JSON（\`status\` 为 \`accepted\` / \`check_failed\` / \`exists\` / \`trial_required\`）。
+   **作者明确同意后**在后台运行 \`${acceptCmd}\`（不要设短超时）。它会重新做全部检查，然后在作者的电脑上打开一个窗口展示 rail 和录制事实，**作者在窗口里点"启用"后**才写入 \`rails/\`；
+   stdout 最后一行是 JSON（\`status\` 为 \`accepted\` / \`not_confirmed\` / \`check_failed\` / \`exists\` / \`trial_required\`）。不要操作这个窗口。
    运行中的 PageRail MCP 服务会自动加载新的 rail，工具列表随之更新。
 
 不要直接写入 \`rails/\` 目录：启用只通过 accept 完成（之后的修改、删除用 \`pagerail rail put\` / \`rail rm\`，同样要先得到作者明确许可）。之后的实际调用中，破坏性操作和重复操作会先记为待审批：继续处理其余操作，一批做完后运行 pagerail review，由作者在弹出的窗口里逐条决定；你不能替作者批准。

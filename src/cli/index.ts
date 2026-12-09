@@ -13,7 +13,8 @@ import { createMcpServer } from '../mcp/server.js';
 import { paths } from '../paths.js';
 import { proxyLaunchOptions } from '../proxy.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
-import { putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
+import { NOT_CONFIRMED_TEXT, confirmRail } from '../rail-confirm.js';
+import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
 import { findSite, loadSites } from '../sites.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
@@ -207,6 +208,7 @@ program
 // ---------------------------------------------------------------- rails
 // Adding, changing and removing rails. The author's agent may run these after the author explicitly
 // agreed in the chat (skills/pagerail/SKILL.md); a running MCP server reloads the rails by itself.
+// Adding or changing a rail is only written after the person clicks 启用 in a window (rail-confirm.ts).
 const rail = program.command('rail').description('list, add / replace and remove rails (a running MCP server reloads them)');
 
 rail
@@ -235,11 +237,35 @@ rail
   .command('put')
   .argument('<file>', 'rail YAML to add, or to replace the rail with the same name')
   .option('--rails <dir>', 'rails directory', 'rails')
-  .description('add or replace a rail after compiling and checking it; the previous version is kept in the history')
-  .action((file: string, opts: { rails: string }) => {
+  .option('--channel <channel>', 'browser channel, e.g. msedge')
+  .description('add or replace a rail after compiling and checking it, once you click 启用 in the window that opens; the previous version is kept in the history')
+  .action(async (file: string, opts: { rails: string; channel?: string }) => {
+    const source = readFileSync(file, 'utf8');
+    const preview = previewRail(opts.rails, source);
+    if (preview.status === 'invalid') {
+      console.log(JSON.stringify(preview));
+      process.exitCode = 1;
+      return;
+    }
+    if (!preview.unchanged) {
+      const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
+      const outcome = await confirmRail(
+        {
+          rail: preview.rail, source, ...(preview.previous !== undefined ? { previous: preview.previous } : {}),
+          startedBy: tty ? 'terminal' : 'agent', warnings: preview.rail.warnings.map((w) => formatDiagnostic(w).trim()),
+        },
+        { ...(opts.channel ? { channel: opts.channel } : {}), log: (l) => process.stderr.write(`${l}
+`) },
+      );
+      if (outcome !== 'confirmed') {
+        console.log(JSON.stringify({ status: 'not_confirmed', reason: outcome, message: `没有写入：${NOT_CONFIRMED_TEXT[outcome]}。` }));
+        process.exitCode = 1;
+        return;
+      }
+    }
     const store = openStore();
     try {
-      const r = putRail(opts.rails, readFileSync(file, 'utf8'), store);
+      const r = putRail(opts.rails, source, store, { expectPrevious: preview.previous ?? null });
       console.log(JSON.stringify(r));
       process.exitCode = r.status === 'invalid' ? 1 : 0;
     } finally {

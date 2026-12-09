@@ -436,15 +436,17 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail record <name> --risk …` | 录制一遍操作并讲解业务，生成录制包（见 4.6、4.7） |
 | `pagerail draft check <name>` | 编译、静态检查与接地检查（供编写 rail 的 Agent 使用） |
 | `pagerail draft try <name>` | 用新的试跑数据真实执行一次草稿：作者在终端或作者的 Agent 发起，在有头浏览器中执行；write / destructive 草稿先由作者在确认页上点击确认（可选；有补充步骤时必须） |
-| `pagerail draft accept <name>` | 启用 rail：作者的 Agent 在对话中征得作者同意后运行，或作者在终端中审阅后确认 |
+| `pagerail draft accept <name>` | 启用 rail：重新检查后打开确认窗口，作者点击"启用"才写入（终端或 Agent 发起都一样） |
 | `pagerail rail ls` | 列出 rails 目录中的 rail（JSON：名称、说明、风险、参数；以及编译失败的文件） |
-| `pagerail rail put <file>` | 新增 rail，或替换同名 rail：先编译与静态检查，通过才以 `<name>.rail.yaml` 写入（先写临时文件再改名）；旧版本备份到 `~/.pagerail/rail-history/`，该 rail 的 pending / approved 审批作废 |
+| `pagerail rail put <file>` | 新增 rail，或替换同名 rail：先编译与静态检查，通过后打开确认窗口（替换时显示改动），作者点击"启用"才以 `<name>.rail.yaml` 写入（先写临时文件再改名）；旧版本备份到 `~/.pagerail/rail-history/`，该 rail 的 pending / approved 审批作废 |
 | `pagerail rail rm <name>` | 删除 rail：文件备份到 `~/.pagerail/rail-history/` 后删除，审批作废 |
 | `pagerail site ls [--url <链接>]` | 列出站点表（JSON：代号、名称、地址、各站点的 rail）；`--url` 只返回该链接所属的站点 |
 | `pagerail site put <code> --title … --url …` | 登记站点，或修改名称、地址：用新表检查引用它的 rail，全部通过才写入；旧表备份，地址变化时这些 rail 的审批作废 |
 | `pagerail site rm <code>` | 删除没有 rail 引用的站点 |
 
 `rail put` / `rm`、`site put` / `rm` 与 `draft accept` 共用同一套写入逻辑（`src/rails-admin.ts`）。作者的 Agent 在对话中得到作者明确许可后可以运行它们（`skills/pagerail/SKILL.md`）；
+新增或修改 rail（`rail put`、`draft accept`）还要作者在确认窗口（`src/rail-confirm.ts`）里点击"启用"：窗口只认真实点击，写入时如果文件已不是作者看到的版本则不写。
+删除 rail、增删改站点不弹窗：删除只会减少 Agent 能做的事；站点地址变化时，引用它的 rail 必须仍能通过检查（地址须在 `allowed_origins` 中），不能借此放宽域名锁。
 运行中的 MCP 服务通过热重载（4.4）自动生效。
 
 ### 4.6 Recorder
@@ -591,10 +593,12 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
    `not_confirmed` / `duplicates_recording` / `no_trial_data` / `invalid_params` / `check_failed`），提示信息输出到 stderr。
    结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希和发起方。
 
-**`pagerail draft accept <name>`**：重新执行全部检查，通过后写入 `rails/<name>.rail.yaml`。启用的确认交给作者的 Agent：AGENT.md 要求它先在对话里说明 rail 做什么、风险等级、
-参数、会改动数据的步骤、补充的步骤、试跑结果和 NOTES.md 中的取舍，作者明确同意后再运行；此时结果以一行 JSON 输出（`accepted` / `check_failed` / `exists` / `trial_required`，含试跑情况和补充步骤列表）。
-在交互式终端中运行时，展示 rail 原文、每一步对应的录制操作（补充步骤标为"补充"）、warning、Agent 的 NOTES.md（全部经过控制字符转义）以及试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），
-作者输入 `y` 后才写入。试跑一般不是启用的前提；含补充步骤时，必须在当前版本上试跑成功过，否则返回 `trial_required`，终端里也不会进入确认。运行中的 MCP 服务会热重载 `rails/`（4.4），新启用的 rail 随即出现在工具列表中。
+**`pagerail draft accept <name>`**：重新执行全部检查，通过后打开确认窗口（`src/rail-confirm.ts`），作者点击"启用"才写入 `rails/<name>.rail.yaml`。
+AGENT.md 要求 Agent 先在对话里说明 rail 做什么、风险等级、参数、会改动数据的步骤、补充的步骤和试跑结果，作者同意后再运行；但对话由 Agent 控制，所以最终确认放在窗口里。
+窗口只展示 PageRail 自己记录和计算的内容：rail 原文（替换已有 rail 时是逐行改动）、每一步对应的录制操作与录制时发出的写请求和页面跳转（补充步骤标为"补充"）、warning、
+录制时指定的风险和试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），全部经过控制字符转义；**不展示 Agent 写的 NOTES.md**，以免确认变成对 Agent 结论的背书。
+以前在交互式终端中输入 `y` 的确认方式已删除：带 shell 的 Agent 可以伪造终端。结果以一行 JSON 输出（`accepted` / `not_confirmed` / `check_failed` / `exists` / `trial_required`）。
+试跑一般不是启用的前提；含补充步骤时，必须在当前版本上试跑成功过，否则返回 `trial_required`，不会打开窗口。运行中的 MCP 服务会热重载 `rails/`（4.4），新启用的 rail 随即出现在工具列表中。
 启用后的每次调用仍经过 Gateway：破坏性操作和重复操作先记为待审批，一批做完后由作者在审批窗口中逐条决定。
 `--baseline` 审阅并启用规则基线草稿，用于不借助 Agent 的场景。
 
@@ -602,7 +606,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 - 页面内容会通过录制包进入编写 rail 的 Agent。接地检查保证 Agent 写出的 rail 只能做录制中真实发生过的操作、访问录制时指定的站点；
   `description`、参数约束、期望和输出的合理性仍由作者在 accept 时审阅。
 - 注入脚本运行在页面自己的 JS 环境里，页面可以伪造输出字段和状态提示的上报，但不能伪造步骤（步骤只来自 Playwright 的录制器）。
-- 编写 rail 的 Agent 如果能直接写 `rails/` 目录，就绕过了 accept；这一步依赖作者对自己 Agent 的权限管理。
+- 编写 rail 的 Agent 如果能直接写 `rails/` 目录，就绕过了 accept 的确认窗口；这一步依赖作者对自己 Agent 的权限管理。
 
 ## 5. 返回信封与错误码
 

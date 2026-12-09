@@ -7,11 +7,13 @@
  * changes its recorder format, these tests are meant to fail.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { parse, stringify } from 'yaml';
+import { acceptDraft } from '../../src/cli/record-commands.js';
+import { confirmRail } from '../../src/rail-confirm.js';
 import { writeBundle } from '../../src/recorder/bundle.js';
 import { checkDraft } from '../../src/recorder/draft.js';
 import {
@@ -352,10 +354,28 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       rmSync(join(bundle, 'trial.json'));
       expect(draftCli('try')).toEqual({ code: 2, json: { status: 'no_trial_data' } });
 
-      // enabled by the agent (after the author agreed in the chat): checks again, writes rails/, reports the trial
-      expect(draftCli('accept')).toEqual({
-        code: 0,
-        json: { status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, added_steps: [], trial: { ok: true, changed_since: false } },
+      // enabled by the agent (after the author agreed in the chat): checks again, then waits for the person's
+      // click in a window (the CLI opens a visible one; here the same page, headless, clicked by the test)
+      const accept = async (extra: { force?: boolean } = {}, decide: (p: Page) => Promise<void> = (p) => p.locator('#go:not([disabled])').click()) => {
+        let deciding: Promise<void> | undefined;
+        const r = await acceptDraft(meta.name, { drafts, rails: railsDir, ...extra }, {
+          tty: false, say: () => {},
+          confirm: (review) => confirmRail(review, { headless: true, timeoutMs: 20_000, onPage: (p) => { deciding = decide(p); } }),
+        });
+        await deciding;
+        return r;
+      };
+      expect(await accept({}, async (p) => {
+        await p.locator('#go:not([disabled])').waitFor();
+        expect(await p.locator('#steps').textContent()).toContain('录制操作');
+        // a click made by a script is not the person's
+        await p.evaluate(() => (globalThis as unknown as Doc).document.getElementById('go').click());
+        await p.waitForTimeout(300);
+        await p.locator('#cancel').click();
+      })).toEqual({ status: 'not_confirmed', reason: 'cancelled', code: 1 });
+      expect(existsSync(join(railsDir, 'fixture_save.rail.yaml'))).toBe(false);
+      expect(await accept()).toEqual({
+        status: 'accepted', file: join(railsDir, 'fixture_save.rail.yaml'), risk: 'write', warnings: 0, added_steps: [], trial: { ok: true, changed_since: false }, code: 0,
       });
       expect(readFileSync(join(railsDir, 'fixture_save.rail.yaml'), 'utf8')).toBe(good.source);
       expect(draftCli('accept')).toMatchObject({ code: 1, json: { status: 'exists' } });
@@ -373,7 +393,7 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       saveTrialResult(meta.name, { at: new Date().toISOString(), ok: false, railSha256: sourceHash(a.source ?? ''), committed: false, startedBy: 'agent' });
       expect(draftCli('accept', '--force')).toMatchObject({ code: 1, json: { status: 'trial_required' } });
       saveTrialResult(meta.name, { at: new Date().toISOString(), ok: true, railSha256: sourceHash(a.source ?? ''), committed: true, startedBy: 'agent' });
-      expect(draftCli('accept', '--force')).toMatchObject({ code: 0, json: { status: 'accepted', added_steps: addedSteps, trial: { ok: true, changed_since: false } } });
+      expect(await accept({ force: true })).toMatchObject({ code: 0, status: 'accepted', added_steps: addedSteps, trial: { ok: true, changed_since: false } });
       writeFileSync(railFile, stringify(doc));
 
       // an agent that adds a step nobody recorded and widens the origins

@@ -85,6 +85,17 @@ describe('rail put / rm', () => {
     expect(removeRail(railsDir, 'demo_del', s)).toEqual({ status: 'not_found', rail: 'demo_del' });
   });
 
+  it('writes nothing when the rail file changed after the person saw it', () => {
+    const s = store();
+    expect(putRail(railsDir, railYaml('demo_new'), s, { expectPrevious: null })).toMatchObject({ status: 'added' });
+    // shown as new, but meanwhile someone wrote it
+    expect(putRail(railsDir, railYaml('demo_new', 'destructive', 'v2'), s, { expectPrevious: null })).toMatchObject({ status: 'invalid' });
+    // shown with a previous version that is no longer the one on disk
+    expect(putRail(railsDir, railYaml('demo_new', 'destructive', 'v2'), s, { expectPrevious: 'something else' })).toMatchObject({ status: 'invalid' });
+    expect(readFileSync(join(railsDir, 'demo_new.rail.yaml'), 'utf8')).toBe(railYaml('demo_new'));
+    expect(putRail(railsDir, railYaml('demo_new', 'destructive', 'v2'), s, { expectPrevious: railYaml('demo_new') })).toMatchObject({ status: 'replaced' });
+  });
+
   it('writes nothing that would not compile, and names the file after the rail', () => {
     const s = store();
     expect(putRail(railsDir, railYaml('Bad Name'), s).status).toBe('invalid');
@@ -103,9 +114,15 @@ describe('rail put / rm', () => {
         return { code: x.status, json: JSON.parse(String(x.stdout).trim()) };
       }
     };
+    // adding or changing a rail opens a window for the person (test/component/rail-confirm.test.ts);
+    // the CLI answers without one when nothing would be written
+    const bad = join(work, 'bad.rail.yaml');
+    writeFileSync(bad, railYaml('Bad Name', 'read'));
+    expect(cli('put', bad)).toMatchObject({ code: 1, json: { status: 'invalid' } });
     const f = join(work, 'mine.rail.yaml');
     writeFileSync(f, railYaml('demo_read', 'read'));
-    expect(cli('put', f)).toMatchObject({ code: 0, json: { status: 'added', rail: 'demo_read' } });
+    writeFileSync(join(railsDir, 'demo_read.rail.yaml'), railYaml('demo_read', 'read'));
+    expect(cli('put', f)).toMatchObject({ code: 0, json: { status: 'unchanged', rail: 'demo_read' } });
     expect(cli('ls')).toMatchObject({ code: 0, json: { rails: [{ name: 'demo_read', risk: 'read', required: ['title'] }], invalid: [] } });
     expect(cli('rm', 'demo_read')).toMatchObject({ code: 0, json: { status: 'removed' } });
     expect(cli('rm', 'demo_read')).toMatchObject({ code: 1, json: { status: 'not_found' } });

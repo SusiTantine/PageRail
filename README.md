@@ -167,7 +167,7 @@ npx tsx src/cli/index.ts draft check wp_my_draft
 #    都会打开浏览器窗口，你在窗口里点“开始试跑”后才执行
 npx tsx src/cli/index.ts draft try wp_my_draft
 
-# 4. 启用：Agent 向你说明 rail 的内容并征得你同意后运行；你也可以自己在终端里审阅后确认
+# 4. 启用：会打开一个窗口展示 rail 和录制事实，你在窗口里点“启用”后才写入（你自己运行，或 Agent 征得你同意后运行）
 npx tsx src/cli/index.ts draft accept wp_my_draft
 ```
 
@@ -179,8 +179,9 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
 - **录制包**（`drafts/<name>/`，已加入 .gitignore）包括：给 Agent 的说明 `AGENT.md`、你的讲解、结构化录制（来自网页的内容单独标注为不可信数据）、一份按规则推断的基线草稿，以及规格副本。
 - **`draft check`** 除静态检查外还做接地检查：Agent 写的 rail 只能做录制中真实发生过的操作、使用录到的定位器、访问录制时指定的站点；发过写请求的步骤必须标 commit；参数约束要能接受录制时的真实取值。校验依据是保存在 `~/.pagerail/drafts/` 的录制原件。
 - **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`），或者逐项问你；如果和录制时的数据重复，会先警告（由 Agent 运行时直接拒绝）。Agent 可以发起试跑，但要先在对话里征得你同意；试跑总在你看得见的浏览器窗口里进行，窗口先显示要执行的内容，你点击“开始试跑”后才执行，结束后最终页面停留几秒，窗口自动关闭，结果报告给你或 Agent。
-- **`draft accept`** 重新检查后把 rail 写入 `rails/`：通常由 Agent 在向你说明 rail 做什么、风险、试跑结果并得到你同意后运行；你也可以在终端里运行，审阅 rail、每一步对应的录制操作、Agent 写的理由以及试跑情况后确认。运行中的 MCP 服务会自动加载，不需要重启。
-- **修改、删除 rail**：`pagerail rail put <文件>`（新增或替换，先检查再写入）、`pagerail rail rm <名称>`、`pagerail rail ls`（查看）。旧版本自动备份；
+- **`draft accept`** 重新检查后打开一个确认窗口，展示 rail 原文（替换时是改动对比）、每一步对应的录制操作和录制时实际发出的写请求、warning、试跑情况；
+  不展示 Agent 写的说明。**只有你在窗口里点“启用”才写入 `rails/`**，不管是你在终端里运行还是 Agent 运行的。运行中的 MCP 服务会自动加载，不需要重启。
+- **修改、删除 rail**：`pagerail rail put <文件>`（新增或替换，先检查，再同样弹窗由你确认后写入）、`pagerail rail rm <名称>`、`pagerail rail ls`（查看）。旧版本自动备份；
   Agent 在得到你明确许可后可以代为运行。MCP 服务会自动加载变化，并通知 Agent 刷新工具列表。不用 Agent 时，可以用 `draft accept <name> --baseline` 审阅基线草稿。
 - **站点表**：`rails/sites.yaml` 给每个网站起一个短代号，写一次名称和入口地址；rail 用 `site:` 引用它，名称以代号开头（如 `wp_create_draft`）。
   Agent 据此知道每个工具用在哪个网站，长地址也只占一次上下文。用 `pagerail site ls / put / rm` 查看和修改，同样需要你的许可。

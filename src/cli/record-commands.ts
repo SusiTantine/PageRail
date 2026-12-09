@@ -5,7 +5,7 @@
  *   (the author's own agent writes drafts/<name>/<name>.rail.yaml following AGENT.md)
  *   check   → compile + static checks + grounding against the recording; the agent iterates on this
  *   try     → a trial run in a visible browser, after the person clicks "开始试跑" there
- *   accept  → the rail goes to rails/: reviewed in a terminal, or run by the agent once the author agreed in the chat
+ *   accept  → the rail goes to rails/ once the person clicks 启用 in a window (started in a terminal or by the agent)
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
 import { buildRail } from '../recorder/build.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
-import type { DraftMeta } from '../recorder/ground.js';
+import { type DraftMeta, isMutating } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
 import {
@@ -26,6 +26,7 @@ import {
 import { formatDiagnostic } from '../spec/compile.js';
 import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, actionOf } from '../spec/types.js';
+import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, type RailReviewStep, confirmRail } from '../rail-confirm.js';
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../sites.js';
@@ -351,99 +352,112 @@ export function registerRecordCommands(program: Command): void {
     .option('--rails <dir>', 'rails directory', 'rails')
     .option('--baseline', "accept the recorder's baseline draft instead of the agent's")
     .option('--force', 'overwrite an existing rail')
-    .description('enable the draft as a rail: in a terminal you review it and confirm; your agent runs it after asking you in the chat')
-    .action(async (name: string, opts: { drafts: string; rails: string; baseline?: boolean; force?: boolean }) => {
-      // In a terminal the author reviews everything and types y. Without one, the author's agent runs it
-      // after the author agreed in the chat (AGENT.md); the result is a JSON line on stdout.
+    .option('--channel <channel>', 'browser channel, e.g. msedge')
+    .description('enable the draft as a rail, once you click 启用 in the window that opens (run in your terminal, or by your agent after asking you in the chat)')
+    .action(async (name: string, opts: AcceptOptions & { channel?: string }) => {
+      // Started in the author's terminal or by the author's agent (then the result is a JSON line on stdout).
       const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
       const say = (line: string) => (tty ? console.log(line) : console.error(line));
-      const finish = (status: string, extra: Record<string, unknown>, code: number) => {
-        if (!tty) console.log(JSON.stringify({ status, ...extra }));
-        process.exitCode = code;
-      };
-      const out = join(opts.rails, `${name}.rail.yaml`);
-      if (existsSync(out) && !opts.force) {
-        say(`${out} 已存在；用 --force 覆盖`);
-        return finish('exists', { file: out }, 1);
-      }
-      const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}) });
-      if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
-        if (tty) printDiagnostics(c);
-        say('检查未通过，不能启用。');
-        return finish('check_failed', { errors: c.diagnostics.filter((d) => d.level === 'error').length }, 1);
-      }
-      const trial = loadTrialResult(name);
-      const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
-      // steps added without a recording (R21): only checked by a trial of exactly this version
-      const added = c.rail.doc.steps.flatMap((s, i) => (s.added ? [{ step: i + 1, description: s.description ?? '' }] : []));
-      if (added.length && !(trial?.ok && !trialChanged)) {
-        say(`这个 rail 有 ${added.length} 个补充的步骤（录制中没有），启用前须在当前版本上试跑成功`
-          + `（${!trial ? '还没有试跑' : !trial.ok ? '上次试跑失败' : '试跑之后 rail 有修改'}）：先运行 ${cliPrefix()} draft try ${name}。`);
-        return finish('trial_required', { added_steps: added }, 1);
-      }
-      const enable = (): boolean => {
-        const store = openStore();
-        try {
-          const r = putRail(opts.rails, c.source as string, store);
-          if (r.status === 'invalid') {
-            say(`不能启用：${r.errors.join('；')}`);
-            finish('check_failed', { errors: r.errors.length }, 1);
-            return false;
-          }
-          say(`已启用：${r.file}${r.backup ? `（旧版本已备份到 ${r.backup}）` : ''}。正在运行的 PageRail MCP 服务会自动加载它，`
-            + 'Agent 的工具列表随之更新；调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
-          return true;
-        } finally {
-          store.db.close();
-        }
-      };
-      if (!tty) {
-        if (!enable()) return;
-        return finish('accepted', {
-          file: out,
-          risk: c.rail.doc.risk,
-          warnings: c.diagnostics.filter((d) => d.level === 'warning').length,
-          added_steps: added,
-          trial: trial ? { ok: trial.ok, changed_since: trialChanged, ...(trial.code ? { code: trial.code } : {}) } : null,
-        }, 0);
-      }
-
-      const show = (s: string) => s.split('\n').map(escapeUnsafe).join('\n');
-      console.log(`===== ${c.file} =====`);
-      console.log(show(c.source));
-      console.log('===== 每一步对应的录制操作 =====');
-      const actions = c.record.recording.actions;
-      c.rail.doc.steps.forEach((step, i) => {
-        const k = actionOf(step);
-        const idx = c.grounding?.mapping[i];
-        const a = idx === null || idx === undefined ? undefined : actions[idx];
-        const what = a ? `录制操作 ${idx! + 1}（${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}）`
-          : step.added ? `录制中没有，Agent 补充：${step.description ?? ''}` : '（检查步骤，不操作页面）';
-        console.log(show(`  ${i + 1}. ${k}${step.commit ? ' [commit]' : ''}${step.added ? ' [补充]' : ''} ← ${what}`));
+      const { code, ...result } = await acceptDraft(name, opts, {
+        tty, say,
+        confirm: (review) => confirmRail(review, { ...(opts.channel ? { channel: opts.channel } : {}), log: say }),
       });
-      const warnings = c.diagnostics.filter((d) => d.level === 'warning');
-      if (warnings.length) {
-        console.log('===== warning =====');
-        for (const d of warnings) console.log(show(formatDiagnostic(d)));
-      }
-      const notesFile = join(opts.drafts, name, 'NOTES.md');
-      if (!opts.baseline && existsSync(notesFile)) {
-        console.log('===== Agent 的说明（NOTES.md） =====');
-        console.log(show(readFileSync(notesFile, 'utf8').slice(0, 8000)));
-      }
-      const tried = !trial
-        ? `还没有试跑（可以先运行 ${cliPrefix()} draft try ${name}）`
-        : `${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
-          + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`
-          + (trialChanged ? '；试跑之后 rail 有修改' : '');
-      console.log('==========');
-      console.log(`试跑：${tried}`);
-      console.log(`risk: ${c.rail.doc.risk}　参数: ${Object.keys(c.rail.doc.params.properties).join(', ') || '（无）'}　commit 步骤: ${c.rail.doc.steps.flatMap((s, i) => (s.commit ? [i + 1] : [])).join(', ') || '（无）'}`);
-
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await rl.question(`确认启用为 ${out}？输入 y 确认，其他任意输入取消：`);
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'y') return void console.log('已取消，未做任何更改。');
-      enable();
+      if (!tty) console.log(JSON.stringify(result));
+      process.exitCode = code;
     });
+}
+
+export interface AcceptOptions { drafts: string; rails: string; baseline?: boolean; force?: boolean }
+
+export interface AcceptIo {
+  tty: boolean;
+  say: (line: string) => void;
+  /** Shows the rail to the person and waits for the click (confirmRail; tests pass a headless one). */
+  confirm: (review: RailReview) => Promise<RailConfirmOutcome>;
+}
+
+/** `draft accept`: checks the draft again, and writes it to rails/ only once the person clicked 启用. */
+export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptIo): Promise<{ status: string; code: number } & Record<string, unknown>> {
+  // Nothing is written until the person clicks 启用 in the window (rail-confirm.ts).
+  const { tty, say } = io;
+  const finish = (status: string, extra: Record<string, unknown>, code: number) => ({ status, ...extra, code });
+  const out = join(opts.rails, `${name}.rail.yaml`);
+  if (existsSync(out) && !opts.force) {
+    say(`${out} 已存在；用 --force 覆盖`);
+    return finish('exists', { file: out }, 1);
+  }
+  const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}) });
+  if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
+    if (tty) printDiagnostics(c);
+    say('检查未通过，不能启用。');
+    return finish('check_failed', { errors: c.diagnostics.filter((d) => d.level === 'error').length }, 1);
+  }
+  const trial = loadTrialResult(name);
+  const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
+  // steps added without a recording (R21): only checked by a trial of exactly this version
+  const added = c.rail.doc.steps.flatMap((s, i) => (s.added ? [{ step: i + 1, description: s.description ?? '' }] : []));
+  if (added.length && !(trial?.ok && !trialChanged)) {
+    say(`这个 rail 有 ${added.length} 个补充的步骤（录制中没有），启用前须在当前版本上试跑成功`
+      + `（${!trial ? '还没有试跑' : !trial.ok ? '上次试跑失败' : '试跑之后 rail 有修改'}）：先运行 ${cliPrefix()} draft try ${name}。`);
+    return finish('trial_required', { added_steps: added }, 1);
+  }
+  const tried = !trial
+    ? '还没有试跑'
+    : `试跑${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
+      + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`
+      + (trialChanged ? '；试跑之后 rail 有修改' : '');
+
+  // 1. the person decides in a window, whoever started this (an interactive terminal proves nothing)
+  const actions = c.record.recording.actions;
+  const steps: RailReviewStep[] = c.rail.doc.steps.map((step, i) => {
+    const k = actionOf(step);
+    const idx = c.grounding?.mapping[i];
+    const a = idx === null || idx === undefined ? undefined : actions[idx];
+    const facts: string[] = [];
+    if (a) {
+      facts.push(`录制操作 ${idx! + 1}：${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}`);
+      const seen = a.responses.filter((r) => r.navigation || !['GET', 'HEAD', 'OPTIONS'].includes(r.method));
+      for (const r of seen.slice(0, 8)) facts.push(`录制时发出：${r.method} ${r.url} → ${r.status}${r.navigation ? '（页面跳转）' : ''}`);
+      if (seen.length > 8) facts.push(`……另有 ${seen.length - 8} 个请求`);
+    } else facts.push(step.added ? '录制中没有这一步（Agent 补充）' : '检查步骤，不操作页面');
+    return {
+      text: `${i + 1}. ${k}${step.commit ? ' [commit]' : ''}${step.added ? ' [补充]' : ''}`,
+      facts,
+      strong: !!step.commit || (!!a && isMutating(a)),
+    };
+  });
+  const previous = existsSync(out) ? readFileSync(out, 'utf8') : undefined;
+  say(`将打开窗口展示 rail ${name}；在窗口里点击“启用”之前不会写入。`);
+  const outcome = await io.confirm(
+    {
+      rail: c.rail, source: c.source, ...(previous !== undefined ? { previous } : {}), startedBy: tty ? 'terminal' : 'agent', steps,
+      warnings: c.diagnostics.filter((d) => d.level === 'warning').map((d) => formatDiagnostic(d).trim()),
+      notes: [tried, `录制时指定的风险：${c.record.meta.risk}`],
+    },
+  );
+  if (outcome !== 'confirmed') {
+    say(`没有启用：${NOT_CONFIRMED_TEXT[outcome]}。`);
+    return finish('not_confirmed', { reason: outcome }, 1);
+  }
+
+  // 2. write exactly what was shown
+  const store = openStore();
+  try {
+    const r = putRail(opts.rails, c.source, store, { expectPrevious: previous ?? null });
+    if (r.status === 'invalid') {
+      say(`不能启用：${r.errors.join('；')}`);
+      return finish('check_failed', { errors: r.errors.length }, 1);
+    }
+    say(`已启用：${r.file}${r.backup ? `（旧版本已备份到 ${r.backup}）` : ''}。正在运行的 PageRail MCP 服务会自动加载它，`
+      + 'Agent 的工具列表随之更新；调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
+  } finally {
+    store.db.close();
+  }
+  return finish('accepted', {
+    file: out,
+    risk: c.rail.doc.risk,
+    warnings: c.diagnostics.filter((d) => d.level === 'warning').length,
+    added_steps: added,
+    trial: trial ? { ok: trial.ok, changed_since: trialChanged, ...(trial.code ? { code: trial.code } : {}) } : null,
+  }, 0);
 }

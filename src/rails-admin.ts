@@ -49,8 +49,12 @@ function railsByName(railsDir: string): Map<string, CompiledRail> {
   return new Map(rails.map((r) => [r.doc.name, r]));
 }
 
-/** Add a rail, or replace the one with the same name, from YAML source. */
-export function putRail(railsDir: string, source: string, store: Store): PutResult {
+export type RailPreview =
+  | { status: 'ok'; rail: CompiledRail; file: string; /** Current source of the rail it would replace. */ previous?: string; unchanged: boolean }
+  | { status: 'invalid'; errors: string[] };
+
+/** Compile a rail as `putRail` would, without writing it: what the person is asked to confirm. */
+export function previewRail(railsDir: string, source: string): RailPreview {
   let rail: CompiledRail;
   try {
     // no file name: it is written as <name>.rail.yaml whatever file it came from
@@ -60,12 +64,33 @@ export function putRail(railsDir: string, source: string, store: Store): PutResu
     if (e instanceof RailCompileError) return { status: 'invalid', errors: e.diagnostics.filter((d) => d.level === 'error').map((d) => formatDiagnostic(d).trim()) };
     throw e;
   }
+  const file = join(railsDir, `${rail.doc.name}.rail.yaml`);
+  const previous = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+  return { status: 'ok', rail, file, ...(previous !== undefined ? { previous } : {}), unchanged: previous === source };
+}
+
+export interface PutOptions {
+  /**
+   * The rail file as the person saw it when confirming (null: it did not exist). When it changed meanwhile
+   * nothing is written: what was confirmed is no longer what would be replaced.
+   */
+  expectPrevious?: string | null;
+}
+
+/** Add a rail, or replace the one with the same name, from YAML source. */
+export function putRail(railsDir: string, source: string, store: Store, opts: PutOptions = {}): PutResult {
+  const preview = previewRail(railsDir, source);
+  if (preview.status === 'invalid') return preview;
+  const { rail, file: target } = preview;
   const name = rail.doc.name;
-  const target = join(railsDir, `${name}.rail.yaml`);
 
   const warnings = rail.warnings.map((w) => formatDiagnostic(w).trim());
   const base = { rail: name, file: target, risk: rail.doc.risk, warnings };
   const existed = existsSync(target);
+  if (opts.expectPrevious !== undefined) {
+    const now = existed ? readFileSync(target, 'utf8') : null;
+    if (now !== opts.expectPrevious) return { status: 'invalid', errors: [`${target} 在你确认期间被改动过，没有写入；请重新运行查看最新内容`] };
+  }
   if (existed && readFileSync(target, 'utf8') === source) return { status: 'unchanged', ...base, expired_approvals: 0 };
 
   mkdirSync(railsDir, { recursive: true });

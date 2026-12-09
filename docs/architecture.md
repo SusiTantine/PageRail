@@ -618,7 +618,7 @@ AGENT.md 要求 Agent 先在对话里说明 rail 做什么、风险等级、参�
 - 页面内容会通过录制包进入编写 rail 的 Agent。接地检查保证 Agent 写出的 rail 只能做录制中真实发生过的操作、访问录制时指定的站点；
   `description`、参数约束、期望和输出的合理性仍由作者在 accept 时审阅。
 - 注入脚本运行在页面自己的 JS 环境里，页面可以伪造输出字段和状态提示的上报，但不能伪造步骤（步骤只来自 Playwright 的录制器）。
-- 编写 rail 的 Agent 如果能直接写 `rails/` 目录，就绕过了 accept 的确认窗口；这一步依赖作者对自己 Agent 的权限管理。
+- 编写 rail 的 Agent 如果能直接写 `rails/` 目录，就绕过了 accept 的确认窗口；这一步依赖作者对自己 Agent 的权限管理（[威胁模型](threat-model.md) 第 7 节）。
 
 ## 5. 返回信封与错误码
 

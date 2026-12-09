@@ -101,6 +101,17 @@ export interface Recording {
   finalUrl: string;
   /** Actions that could not become rail steps, with the reason. */
   skipped: string[];
+  /**
+   * The person's own marks, made with a shortcut while recording (Alt+Shift+W: changes data,
+   * Alt+Shift+D: deletes data): they raise the draft's risk and the agent cannot lower it.
+   * `afterStep` = how many steps had been recorded (0 = before the first one).
+   */
+  marks?: RiskMark[];
+}
+
+export interface RiskMark {
+  risk: 'write' | 'destructive';
+  afterStep: number;
 }
 
 export interface RecordOptions {
@@ -129,7 +140,7 @@ export interface RecordingSession {
 
 // ------------------------------------------------------------------ page events (inject.ts)
 
-const EVENT_KINDS = new Set(['extract', 'status', 'gesture', 'password']);
+const EVENT_KINDS = new Set(['extract', 'status', 'gesture', 'password', 'mark']);
 
 interface Candidate {
   loc: Locator;
@@ -333,7 +344,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   }
 
   const rec: Recording = {
-    allowedOrigins: opts.allowedOrigins, actions: [], blockedOrigins: [], violation: null, popups: 0, finalUrl: startUrl, skipped: [],
+    allowedOrigins: opts.allowedOrigins, actions: [], blockedOrigins: [], violation: null, popups: 0, finalUrl: startUrl, skipped: [], marks: [],
   };
   const responses: ObservedResponse[] = [];
   const navs: Array<{ url: string; at: number }> = [];
@@ -577,6 +588,14 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
       case 'password':
         lastPassword = now;
         return;
+      case 'mark': {
+        // a page could send this too: a mark can only raise the risk, so a forged one costs an approval at most
+        if (ev.hint !== 'write' && ev.hint !== 'destructive') return;
+        const mark: RiskMark = { risk: ev.hint, afterStep: steps().length };
+        rec.marks?.push(mark);
+        log(`  ! 你标注了：${mark.afterStep ? `第 ${mark.afterStep} 步` : '这个操作'}${mark.risk === 'destructive' ? '会删除数据（destructive）' : '会改动数据（write）'}`);
+        return;
+      }
       case 'status':
         chain = chain.then(async () => {
           const pick = await pickRegistered(p, ev.seq, ev.cands);

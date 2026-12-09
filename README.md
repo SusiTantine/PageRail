@@ -156,7 +156,8 @@ npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 ```bash
 # 1. 录制：先在终端讲讲这个操作，再在浏览器里做一遍
 #    旁边的 Playwright Inspector 窗口实时显示录下的步骤代码（默认打开；只有你明确要求时，Agent 才会加 --no-inspector 不打开它）
-#    按住 Alt 点击元素可把它的文字加为输出字段
+#    按住 Alt 点击元素可把它的文字加为输出字段；
+#    做完会改数据的一步按 Alt+Shift+W、会删除数据的按 Alt+Shift+D，风险等级随之提高，Agent 不能调低
 #    --site 指定站点表（rails/sites.yaml）里的站点，rail 名要以它的代号开头
 npx tsx src/cli/index.ts record wp_my_draft --risk write --site wp --profile wp_admin --start /wp-admin/post-new.php
 

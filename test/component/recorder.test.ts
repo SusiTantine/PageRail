@@ -202,6 +202,29 @@ describe('read rail: search form', () => {
     });
     expect(rec.actions.map((a) => a.kind)).toEqual(['goto', 'extract']);
   });
+
+  it('Alt+Shift+D / W: the person marks a step as deleting / changing data; the page never sees the keys', async () => {
+    const rec = await record('/form', async (page) => {
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { __keys: string[]; addEventListener(t: string, f: (e: { code: string }) => void, c: boolean): void };
+        w.__keys = [];
+        w.addEventListener('keydown', (e) => w.__keys.push(e.code), true);
+      });
+      await page.getByLabel('Title').fill('hello');
+      await page.keyboard.press('Alt+Shift+KeyD');
+      await page.keyboard.press('Alt+Shift+KeyW');
+      // a script cannot fake the key: untrusted events are ignored
+      await page.evaluate(() => (globalThis as unknown as { dispatchEvent(e: unknown): void }).dispatchEvent(
+        new (globalThis as unknown as { KeyboardEvent: new (t: string, o: object) => unknown }).KeyboardEvent('keydown', { code: 'KeyD', altKey: true, shiftKey: true }),
+      ));
+      await page.waitForTimeout(300);
+      // the page sees the bare modifiers, not the marking keys (only the script's own untrusted KeyD)
+      const keys = await page.evaluate(() => (globalThis as unknown as { __keys: string[] }).__keys);
+      expect(keys.filter((k) => !/^(Alt|Shift)/.test(k))).toEqual(['KeyD']);
+    });
+    expect(rec.marks).toEqual([{ risk: 'destructive', afterStep: 2 }, { risk: 'write', afterStep: 2 }]);
+    expect(rec.actions.map((a) => a.kind)).toEqual(['goto', 'fill']);
+  });
 });
 
 describe('things the recorder must not record or must flag', () => {

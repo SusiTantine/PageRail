@@ -184,6 +184,25 @@ export const RECORDER_SCRIPT = String.raw`(() => {
       if (type === 'pointerdown') send({ t: 'gesture', seq: 0, cands: [] });
     }, true);
   }
+  // Alt+Shift+W / Alt+Shift+D: the person marks the step just done as changing / deleting data
+  const MARKS = { KeyW: 'write', KeyD: 'destructive' };
+  const banner = (text) => {
+    const b = document.createElement('div');
+    b.textContent = text;
+    b.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#c92a2a;color:#fff;padding:8px 16px;border-radius:6px;font:14px system-ui;pointer-events:none';
+    (document.body || document.documentElement).appendChild(b);
+    setTimeout(() => b.remove(), 1500);
+  };
+  for (const type of ['keydown', 'keyup', 'keypress']) {
+    window.addEventListener(type, (e) => {
+      if (!e.isTrusted || !e.altKey || !e.shiftKey || !MARKS[e.code]) return;
+      block(e);
+      e.preventDefault();
+      if (type !== 'keydown' || e.repeat) return;
+      send({ t: 'mark', seq: 0, cands: [], hint: MARKS[e.code] });
+      banner(MARKS[e.code] === 'destructive' ? 'PageRail：已标注“会删除数据”' : 'PageRail：已标注“会改动数据”');
+    }, true);
+  }
   for (const type of KEYS) {
     window.addEventListener(type, (e) => {
       if (!e.isTrusted) return;

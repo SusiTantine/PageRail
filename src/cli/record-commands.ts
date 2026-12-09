@@ -141,6 +141,7 @@ export function registerRecordCommands(program: Command): void {
         console.log('  - 另一个窗口是 Playwright Inspector，实时显示录下的步骤代码（仅供查看；以 PageRail 记录为准，关掉它不影响录制）');
       }
       console.log('  - 按住 Alt 点击元素：把它的文字加为输出字段（不会触发点击）');
+      console.log('  - 做完会改动数据的一步后按 Alt+Shift+W，会删除数据的按 Alt+Shift+D：PageRail 据此提高风险等级，Agent 不能调低');
       console.log('  - 页面弹出的对话框（确认框、离开提示等）由你自己选择，PageRail 会记下你的选择');
       console.log('  - 完成后关闭浏览器窗口，或在这里按 Ctrl+C');
       const session = await startRecording({
@@ -160,6 +161,10 @@ export function registerRecordCommands(program: Command): void {
 
       // the system's floor: what the recorded actions sent decides the lowest risk (only ever raised)
       const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
+      for (const m of recording.marks ?? []) {
+        if (RISK_ORDER.indexOf(m.risk) > RISK_ORDER.indexOf(floor.risk)) floor.risk = m.risk;
+        floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
+      }
       if (RISK_ORDER.indexOf(floor.risk) > RISK_ORDER.indexOf(meta.risk)) {
         console.log(`
 录制中看到的请求说明这个操作至少是 ${floor.risk}，risk 已从 ${meta.risk} 调高为 ${floor.risk}：`);

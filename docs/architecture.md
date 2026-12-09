@@ -474,7 +474,7 @@ PageRail 本身不调用 LLM；执行路径同样不调用 LLM。录制器负责
 | 来源 | 负责 |
 |---|---|
 | Playwright 自带的录制器（`npx playwright codegen` 背后的录制接口，挂在 PageRail 创建的 context 上） | 记录点击、双击、填写、勾选、下拉选择、按键、地址栏导航，并用 Playwright 自己的定位器生成器给出定位器 |
-| PageRail 注入脚本（`inject.ts`） | Alt+点击选取输出字段；扫描状态提示；上报"用户刚操作"的时间点和密码输入 |
+| PageRail 注入脚本（`inject.ts`） | Alt+点击选取输出字段；Alt+Shift+W / D 由作者标注"会改动 / 删除数据"；扫描状态提示；上报"用户刚操作"的时间点和密码输入 |
 | PageRail Node 端（`record.ts`） | 网络请求与导航的采集与归属；定位器转换与收紧；清除密码；兜底记录非页面触发的导航 |
 
 Playwright 的录制接口是私有 API（`BrowserContext._enableRecorder`，`recorderMode: "api"`，输出 jsonl 格式的结构化定位器）。
@@ -488,6 +488,8 @@ Inspector 的 Record 按钮可以暂停 / 继续录制；它的"清空"只清空
 **讲解**：录制前后在终端写说明（或 `--brief` 指定文件）：业务含义、哪些值由调用方提供、怎样算成功、要返回什么。录制中页面上不加任何 PageRail 的界面，
 录下了哪些步骤看 Inspector 和终端的输出。
 Alt+点击在 window 捕获阶段被拦下，Playwright 的录制器（document 捕获阶段）和页面都看不到，因此不会被录成步骤。
+Alt+Shift+W / Alt+Shift+D 同样在 window 捕获阶段拦下（只认可信的键盘事件），记为作者的风险标注（`recording.marks`）：录制结束时把录制包的 risk 至少调到所标的级别，
+和录制到的请求一起构成风险下限（D1、D11），Agent 只能调高。页面脚本可以直接调用绑定伪造标注，但标注只会提高风险，伪造的后果最多是多一次审批。
 
 **定位器**
 

@@ -35,10 +35,24 @@ export function templateValue(v: unknown): string {
   throw new Error(`cannot template value of type ${typeof v}`);
 }
 
+/** Parameters templated into the path of a URL (before any `?` or `#`). */
+export function pathRefs(url: string): string[] {
+  const end = url.search(/[?#]/);
+  return scanTemplate(end < 0 ? url : url.slice(0, end)).refs;
+}
+
+/**
+ * A value that would change which path a URL points to: encodeURIComponent leaves "." and ".." as they are,
+ * and the browser resolves them (also as %2e) as "this" / "parent" directory.
+ */
+export const isDotSegment = (v: unknown): boolean => v === '.' || v === '..';
+
 export function render(s: string, values: Record<string, unknown>, ctx: RenderContext): string {
-  return s.replace(TEMPLATE, (_, name: string) => {
+  const end = ctx === 'url' ? s.search(/[?#]/) : -1;
+  return s.replace(TEMPLATE, (_, name: string, offset: number) => {
     if (!(name in values)) throw new Error(`template references missing parameter ${name}`);
     const v = templateValue(values[name]);
+    if (ctx === 'url' && (end < 0 || offset < end) && isDotSegment(v)) throw new Error(`参数 ${name} 的值 "${v}" 会改变 URL 指向的路径`);
     return ctx === 'url' ? encodeURIComponent(v) : v;
   });
 }

@@ -166,8 +166,7 @@ export function registerRecordCommands(program: Command): void {
         floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
       }
       if (RISK_ORDER.indexOf(floor.risk) > RISK_ORDER.indexOf(meta.risk)) {
-        console.log(`
-录制中看到的请求说明这个操作至少是 ${floor.risk}，risk 已从 ${meta.risk} 调高为 ${floor.risk}：`);
+        console.log(`\n录制中看到的请求说明这个操作至少是 ${floor.risk}，risk 已从 ${meta.risk} 调高为 ${floor.risk}：`);
         for (const r of floor.reasons) console.log(`  - ${r}`);
         meta.risk = floor.risk;
       }

@@ -2,7 +2,7 @@
  * Static checks R1–R17 (rail-spec.md 8). Runs on a document that already passed the meta-schema.
  */
 import { checkRegex, captureGroupCount } from './regex.js';
-import { scanTemplate } from './template.js';
+import { pathRefs, scanTemplate } from './template.js';
 import {
   type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type ScalarExtractor, type Step,
   ADDED_STEP_ACTIONS, MAX_ADDED_STEPS, NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf,
@@ -366,6 +366,20 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       else if (!required.has(ref) && p.default === undefined) {
         err('R4', path, `幂等键引用的参数 "${ref}" 必须在 required 中或声明 default`);
       }
+    }
+  }
+  // ---------- R22: free text where it decides what is visited or acted on ----------
+  const free = (p: ParamSchema | undefined) => p?.type === 'string' && p.enum === undefined && p.pattern === undefined;
+  const flagged = new Set<string>();
+  for (const s of strings) {
+    if (s.ctx !== 'url' && !/\/(?:locator|within|click|fill|select|check|uncheck|hover|press|upload|clear)\b/.test(s.path)) continue;
+    // in a URL only the path decides which page is visited; query values are encoded and stay values
+    for (const ref of s.ctx === 'url' ? pathRefs(s.value) : scanTemplate(s.value).refs) {
+      if (!free(params[ref]) || flagged.has(`${ref} ${s.ctx}`)) continue;
+      flagged.add(`${ref} ${s.ctx}`);
+      warn('R22', s.path, s.ctx === 'url'
+        ? `自由文本参数 "${ref}" 进入了 URL 路径：调用方能借它改变访问的页面，请用 pattern 或 enum 限定格式`
+        : `自由文本参数 "${ref}" 决定操作哪个元素：调用方能借它指向页面上别的元素，请用 pattern 或 enum 限定格式`);
     }
   }
   for (const name of Object.keys(params)) {

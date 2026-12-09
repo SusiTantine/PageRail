@@ -14,11 +14,12 @@
  *  D10 (warning) steps marked `added`: not in the recording, shown to the author (limits: R21)
  */
 import type { Diagnostic } from '../spec/check.js';
-import type { CompiledRail } from '../spec/compile.js';
+import { type CompiledRail, DEFAULT_IDEMPOTENCY_WINDOW_MS } from '../spec/compile.js';
 import { normalize } from '../spec/normalize.js';
-import { templateValue } from '../spec/template.js';
+import { compileRailRegex } from '../spec/regex.js';
+import { render, templateValue } from '../spec/template.js';
 import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf } from '../spec/types.js';
-import { MUTATION_WINDOW_MS } from './build.js';
+import { MUTATION_WINDOW_MS, buildRail } from './build.js';
 import type { RecordedAction, Recording } from './record.js';
 
 export interface DraftMeta {
@@ -401,5 +402,51 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
     err('D11', '/risk', `录制显示这些步骤至少是 ${floor.risk}，risk 不能更低（${floor.reasons.filter((r) => r.startsWith(floor.risk)).join('；')}）`);
   }
 
+  // ---- D12 the recorder's evidence and duplicate protection are the floor: may be tightened, not loosened
+  if (RISK_RANK[doc.risk] > 0) checkFloorKept(rail, rec, meta, samples, err);
+
   return { diagnostics, mapping, samples };
+}
+
+/** A URL on the site nothing should ever match: a pattern that matches it proves nothing. */
+const PROBE_PATH = '/zq__pagerail_probe__zq';
+
+function checkFloorKept(
+  rail: CompiledRail, rec: Recording, meta: DraftMeta, samples: Samples, err: (rule: string, path: string, message: string) => void,
+): void {
+  const doc = rail.doc;
+  if ((rail.idempotency?.windowMs ?? DEFAULT_IDEMPOTENCY_WINDOW_MS) < DEFAULT_IDEMPOTENCY_WINDOW_MS) {
+    err('D12', '/idempotency/window', `重复调用保护的时间窗只能延长，不能短于默认的 ${DEFAULT_IDEMPOTENCY_WINDOW_MS / 60_000} 分钟`);
+  }
+  const last = doc.steps.map((s, i) => (s.commit ? i : -1)).filter((i) => i >= 0).at(-1);
+  if (last === undefined) return; // R6 reports it
+  const exp = doc.steps[last]?.expect ?? {};
+  const path = `/steps/${last}/expect`;
+
+  // every kind of evidence the recorder found must stay
+  let baseline: Step | undefined;
+  try {
+    baseline = buildRail(rec, { name: meta.name, risk: doc.risk }).doc.steps.filter((s) => s.commit).at(-1);
+  } catch {
+    /* nothing recorded: D2 reports it */
+  }
+  const kinds = { response: '请求（response）', url_matches: '跳转后的地址（url_matches）', text: '状态提示文字（text）' } as const;
+  for (const k of Object.keys(kinds) as Array<keyof typeof kinds>) {
+    if (baseline?.expect?.[k] !== undefined && exp[k] === undefined) {
+      err('D12', path, `录制推断出的成功证据「${kinds[k]}」不能去掉：可以改写得更严格，不能放宽`);
+    }
+  }
+
+  // and no pattern so broad that any address on the site satisfies it
+  const probe = `${meta.allowed_origins[0]}${PROBE_PATH}`;
+  const tooBroad = (src: string | undefined) => {
+    if (src === undefined) return false;
+    try {
+      return compileRailRegex(render(src, samples, 'literal')).test(probe);
+    } catch {
+      return false; // unrendered template or invalid regex: reported elsewhere
+    }
+  };
+  if (tooBroad(exp.response?.url_matches)) err('D12', `${path}/response/url_matches`, '这个模式过于宽泛，网站上随便一个地址都能满足，不能证明操作成功');
+  if (tooBroad(exp.url_matches)) err('D12', `${path}/url_matches`, '这个模式过于宽泛，网站上随便一个地址都能满足，不能证明操作成功');
 }

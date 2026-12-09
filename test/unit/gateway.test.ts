@@ -32,6 +32,7 @@ const RAILS = new Map(
     mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
     mkRail('demo_upload', 'write', { steps: [{ goto: '/x' }, { upload: { label: 'File' }, files: ['{{title}}'], commit: true }, saveStep] }),
     mkRail('demo_quick', 'read', { timeouts: { step: '1s', call: '1s' } }),
+    mkRail('demo_path', 'read', { steps: [{ goto: '/users/{{title}}/profile' }] }),
   ].map((r) => [r.doc.name, r]),
 );
 
@@ -113,6 +114,15 @@ describe('basic flow', () => {
     expect(r).toMatchObject({ status: 'REJECTED', side_effect: 'none' });
     expect(code(r)).toBe('INVALID_PARAMS');
     expect(JSON.stringify(r)).not.toContain('SECRET');
+  });
+
+  it('rejects "." / ".." for a parameter in a URL path before anything runs', async () => {
+    const { call, exec } = setup();
+    const r = await call('demo_path', { title: '..' });
+    expect(r).toMatchObject({ status: 'REJECTED', side_effect: 'none' });
+    expect(code(r)).toBe('INVALID_PARAMS');
+    expect(exec.runs.length).toBe(0);
+    expect(await call('demo_path', { title: 'alice' })).toMatchObject({ ok: true });
   });
 
   it('read rails never collide', async () => {

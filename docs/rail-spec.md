@@ -420,7 +420,7 @@ idempotency:
 - 被引用的参数必须在 `required` 中，或声明了 `default`（R4），因此渲染时值总是存在。
 - `css` 定位器中**只允许插入 `minimum ≥ 0` 的 integer 参数**（如 `#post-{{post_id}}`）：值只含数字，无法改变选择器结构；插入其他类型为 error（R4）。
 - 插值规则：
-  - 在 `goto` 中：值先 `encodeURIComponent`；绝对 URL 的 scheme / host / port 部分不能含模板（R5）；
+  - 在 `goto` 中：值先 `encodeURIComponent`；URL 路径部分（`?`、`#` 之前）的参数值不能是 `.` 或 `..`（浏览器会把它解析成当前 / 上级目录，改变访问的页面），Gateway 直接以 `INVALID_PARAMS` 拒绝；绝对 URL 的 scheme / host / port 部分不能含模板（R5）；
   - 在其他位置：作为**字面量**传给 Playwright（定位器使用 `exact` 匹配），从不拼接进 CSS / 正则 / 代码（上一条 `css` 中的非负整数除外）。
 - 插值时的类型转换：
   - integer → `String(n)`。安全整数范围内一定输出纯十进制数字，不会出现科学计数法（见 1.1）；
@@ -455,6 +455,7 @@ idempotency:
 | R19 | E | `upload` 不能用于 read rail；所在步骤须为 commit 步骤或位于第一个 commit 步骤之后；`files` 中的字面量部分不能包含路径 |
 | R20 | E | 声明了 `site`，且站点表中有这个代号；`name` 以"代号_"开头；站点地址的 origin 在 `allowed_origins` 内；站点表本身格式正确（第 10 节） |
 | R21 | E | `added: true` 的步骤只能用 `goto` / `click` / `fill` / `clear` / `select` / `check` / `uncheck` / `press` / `hover`，不能是 commit 步骤，不能声明 `dialog`，必须有 `description`；最多 3 个；`assert` / `wait_for` 不标 `added`（3.4） |
+| R22 | W | 没有 `enum` / `pattern` 约束的 string 参数用在 URL 路径或定位器里：调用方能借它改变访问的页面或操作的元素（查询参数中的值经过编码，不报） |
 
 所有正则在运行时同样以 `u` 标志编译。
 

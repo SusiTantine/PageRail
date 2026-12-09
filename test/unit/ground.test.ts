@@ -77,6 +77,27 @@ describe('checkGrounding', () => {
     expect(errors(check({ ...base(), risk: 'destructive' }))).toEqual([]);
   });
 
+  it('D12: the recorded evidence and the duplicate window may be tightened, not loosened', () => {
+    const withExpect = (expect: object) => {
+      const doc = base();
+      doc.steps[2] = { click: SAVE, commit: true, expect };
+      return doc;
+    };
+    // as recorded: each action has the element the person used (the recorder's baseline needs it)
+    const picked = recording();
+    for (const a of picked.actions) if (a.candidates[0]) a.pick = { ...a.candidates[0] };
+    // the recorder found the POST: dropping it for a weaker check is refused
+    expect(errors(check(withExpect({ text: { locator: { css: '#message' }, contains: 'saved' } }), picked))).toContain('D12 /steps/2/expect');
+    // a pattern any page of the site satisfies proves nothing
+    expect(errors(check(withExpect({ response: { method: 'POST', url_matches: '.*', status: 302 } })))).toContain('D12 /steps/2/expect/response/url_matches');
+    expect(errors(check(withExpect({ response: { method: 'POST', url_matches: '/wp-admin/post\\.php$', status: 302 }, url_matches: 'localhost' })))).toContain('D12 /steps/2/expect/url_matches');
+    // stricter is fine
+    expect(errors(check(withExpect({ response: { method: 'POST', url_matches: '/wp-admin/post\\.php$', status: 302 }, text: { locator: { css: '#message' }, contains: 'saved' } })))).toEqual([]);
+    // the window that catches repeated calls: longer is fine, shorter is not
+    expect(errors(check({ ...base(), idempotency: { window: '1m' } } as ReturnType<typeof base>))).toContain('D12 /idempotency/window');
+    expect(errors(check({ ...base(), idempotency: { key: ['{{post_id}}'], window: '1h' } } as ReturnType<typeof base>))).toEqual([]);
+  });
+
   it('D11: what the recording sent sets the lowest risk, whatever was given at record time', () => {
     // recorded with --risk read (e.g. run by an agent), but the click sent a POST
     const readMeta = { ...META, risk: 'read' as const };

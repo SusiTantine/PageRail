@@ -10,6 +10,7 @@ import { checkUploads } from '../executor/uploads.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
+import { isDotSegment, pathRefs } from '../spec/template.js';
 import type { ApprovalReason, ApprovalRow, CallRow, CallState } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { type AuditLog, redact } from './audit.js';
@@ -171,6 +172,12 @@ export class Gateway {
       return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `参数不符合 schema：${where}`), t0);
     }
     const params = raw as Record<string, unknown>;
+    // "." / ".." in a URL path would take the call to another page than the one recorded
+    const dot = rail.doc.steps.flatMap((s) => ('goto' in s && typeof s.goto === 'string' ? pathRefs(s.goto) : [])).find((n) => isDotSegment(params[n]));
+    if (dot) {
+      this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
+      return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `参数 ${dot} 不能是 "." 或 ".."：它在 URL 路径中，会改变访问的页面`), t0);
+    }
     // uploads: only files from the upload directory, checked before anything is queued
     const upload = checkUploads(rail.doc.steps, params);
     if (upload) {

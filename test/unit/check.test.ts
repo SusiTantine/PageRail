@@ -281,6 +281,25 @@ describe('R18 dialog declarations', () => {
   });
 });
 
+describe('R22 free text that decides where to go or what to act on', () => {
+  it('warns for an unconstrained string in a URL or a locator, not for a constrained one', () => {
+    expect(warnings(diagnostics((r) => { r.steps[0].goto = '/new/{{title}}'; }))).toContain('R22');
+    // a query value is encoded and stays a value (a search term, say)
+    expect(warnings(diagnostics((r) => { r.steps[0].goto = '/new?t={{title}}'; }))).not.toContain('R22');
+    expect(warnings(diagnostics((r) => { r.steps[2].click.name = 'Save {{title}}'; }))).toContain('R22');
+    expect(warnings(diagnostics((r) => {
+      r.steps[0].goto = '/new/{{title}}';
+      r.params.properties.title.pattern = '^[a-z]+$';
+    }))).not.toContain('R22');
+    expect(warnings(diagnostics((r) => {
+      r.steps[2].click.name = 'Save {{title}}';
+      r.params.properties.title.enum = ['a', 'b'];
+    }))).not.toContain('R22');
+    // filling a field with free text is what fields are for
+    expect(warnings(diagnostics(() => {}))).not.toContain('R22');
+  });
+});
+
 describe('R19 uploads', () => {
   const upload = (files: string[], extra: object = {}) => ({ upload: { label: 'File' }, files, ...extra });
   it('accepts an upload of a parameter-named file as a commit step', () => {

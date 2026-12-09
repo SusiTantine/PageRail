@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, scanTemplate, templateValue } from '../../src/spec/template.js';
+import { pathRefs, render, scanTemplate, templateValue } from '../../src/spec/template.js';
 
 describe('scanTemplate', () => {
   it('finds references', () => {
@@ -32,5 +32,16 @@ describe('render', () => {
   });
   it('throws on a missing parameter', () => {
     expect(() => render('{{nope}}', {}, 'literal')).toThrow(/nope/);
+  });
+  it('refuses "." and ".." in a URL path: they would change the page visited', () => {
+    expect(() => render('/users/{{u}}/profile', { u: '..' }, 'url')).toThrow(/u/);
+    expect(() => render('/users/{{u}}', { u: '.' }, 'url')).toThrow();
+    expect(render('/users/{{u}}/profile', { u: '...' }, 'url')).toBe('/users/.../profile');
+    expect(render('/s?q={{u}}', { u: '..' }, 'url')).toBe('/s?q=..');
+    expect(render('{{u}}', { u: '..' }, 'literal')).toBe('..');
+  });
+  it('pathRefs lists the parameters in the path part only', () => {
+    expect(pathRefs('/a/{{x}}/b?c={{y}}#{{z}}')).toEqual(['x']);
+    expect(pathRefs('/a/{{x}}')).toEqual(['x']);
   });
 });

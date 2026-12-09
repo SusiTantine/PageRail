@@ -7,6 +7,14 @@
   "bin": {
     "pagerail": "./dist/cli/index.js"
   },
+  "files": [
+    "dist",
+    "docs",
+    "skills",
+    "rails",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22"
   },
@@ -18,7 +26,8 @@
     "test:wp": "vitest run test/integration --no-file-parallelism",
     "wp:seed": "bash demo/wordpress/seed.sh",
     "wp:reset": "bash demo/wordpress/reset.sh",
-    "pagerail": "tsx src/cli/index.ts"
+    "pagerail": "tsx src/cli/index.ts",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -1,5 +1,7 @@
 # PageRail
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
@@ -118,7 +120,7 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
 | `zh_admin` | `pagerail-demo` | 中文 | 在中文界面上试用，例如录制自己的 rail |
 
 使用中文账号时，用一个单独的 profile 登录，例如：
-`npx tsx src/cli/index.ts login wp_zh --origin http://localhost:8080 --login-url-pattern '/wp-login\.php' --start /wp-admin/`，
+`pagerail login wp_zh --origin http://localhost:8080 --login-url-pattern '/wp-login\.php' --start /wp-admin/`，
 在浏览器里用 `zh_admin` 登录；之后 `record … --site wp --profile wp_zh`。这样录出的 rail 定位的是中文文字（如"添加标题""保存草稿"），只适用于中文账号。
 
 ## 快速上手
@@ -129,8 +131,12 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
 
 ```bash
 npm install
+npm run build
+npm link                               # 让 pagerail 命令在任何目录都能用（下文的命令都用这种写法）
 npx playwright install chromium        # 若本机已有对应版本的 Playwright 浏览器缓存可跳过
 ```
+
+不想全局安装时，在仓库目录里用 `npm run pagerail -- <命令>` 代替 `pagerail <命令>`。
 
 在自己的网站上使用：用 `pagerail site put` 登记网站，`pagerail login <profile> --origin <网站地址> --login-url-pattern <登录页 URL 正则>` 登录，
 然后按下面"录制 rail"一节录制，再按"接入 Agent"一节配置 MCP。
@@ -141,12 +147,12 @@ npx playwright install chromium        # 若本机已有对应版本的 Playwrig
 
 ```bash
 npm run wp:seed                        # 启动本地 WordPress（127.0.0.1:8080，admin / pagerail-demo）
-npx tsx src/cli/index.ts login wp_admin --origin http://localhost:8080 \
+pagerail login wp_admin --origin http://localhost:8080 \
     --login-url-pattern '/wp-login\.php' --start /wp-admin/   # 在弹出的浏览器里手动登录，然后关闭窗口
 
-npx tsx src/cli/index.ts check rails
-npx tsx src/cli/index.ts run wp_create_draft -p "title=Hello from PageRail"
-npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
+pagerail check rails
+pagerail run wp_create_draft -p "title=Hello from PageRail"
+pagerail run wp_search_posts -p query=Hello
 ```
 
 ### 录制 rail（录制 + 讲解，由你的 Agent 编写）
@@ -159,18 +165,18 @@ npx tsx src/cli/index.ts run wp_search_posts -p query=Hello
 #    按住 Alt 点击元素可把它的文字加为输出字段；
 #    做完会改数据的一步按 Alt+Shift+W、会删除数据的按 Alt+Shift+D，风险等级随之提高，Agent 不能调低
 #    --site 指定站点表（rails/sites.yaml）里的站点，rail 名要以它的代号开头
-npx tsx src/cli/index.ts record wp_my_draft --risk write --site wp --profile wp_admin --start /wp-admin/post-new.php
+pagerail record wp_my_draft --risk write --site wp --profile wp_admin --start /wp-admin/post-new.php
 
 # 2. 让你的 Agent 阅读 drafts/wp_my_draft/AGENT.md，编写 drafts/wp_my_draft/wp_my_draft.rail.yaml，
 #    并用下面的命令检查、修改，直到没有 error
-npx tsx src/cli/index.ts draft check wp_my_draft
+pagerail draft check wp_my_draft
 
 # 3. （可选）用一组新的数据试跑一次：会真实操作网站。可以你自己运行，也可以让 Agent 征得你同意后运行；
 #    都会打开浏览器窗口，你在窗口里点“开始试跑”后才执行
-npx tsx src/cli/index.ts draft try wp_my_draft
+pagerail draft try wp_my_draft
 
 # 4. 启用：会打开一个窗口展示 rail 和录制事实，你在窗口里点“启用”后才写入（你自己运行，或 Agent 征得你同意后运行）
-npx tsx src/cli/index.ts draft accept wp_my_draft
+pagerail draft accept wp_my_draft
 ```
 
 - **录制**：
@@ -193,14 +199,14 @@ npx tsx src/cli/index.ts draft accept wp_my_draft
 
 ### 接入 Agent（MCP）
 
-以 Claude Desktop 为例，在其 MCP 配置中加入（路径换成你的本地路径）：
+以 Claude Desktop 为例，在其 MCP 配置中加入（路径换成你的本地路径；先按"安装"一节运行过 `npm run build`）：
 
 ```json
 {
   "mcpServers": {
     "pagerail": {
       "command": "node",
-      "args": ["<repo>/node_modules/tsx/dist/cli.mjs", "<repo>/src/cli/index.ts", "mcp", "--rails", "<repo>/rails"]
+      "args": ["<repo>/dist/cli/index.js", "mcp", "--rails", "<repo>/rails"]
     }
   }
 }
@@ -235,8 +241,8 @@ PageRail 按顺序逐条执行，每一条的规则和单独调用完全一样�
 终端里只能查看和拒绝，**不能批准**：
 
 ```bash
-npx tsx src/cli/index.ts pending            # 查看待审批项
-npx tsx src/cli/index.ts deny K7Q2M9XD      # 拒绝
+pagerail pending            # 查看待审批项
+pagerail deny K7Q2M9XD      # 拒绝
 ```
 
 批准只能在审批窗口里点击。早期版本的 `pagerail approve` 已删除：它靠"是否在交互式终端中运行"来判断是不是人在操作，

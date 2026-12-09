@@ -128,6 +128,63 @@ const RECORDED_KIND: Partial<Record<string, RecordedAction['kind']>> = {
 export const isMutating = (a: RecordedAction) =>
   a.responses.some((r) => !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS);
 
+// ---- risk floor from what the recording shows (only ever raises the risk; never lowered by the agent)
+
+/** Words in a request URL that name a deletion (WordPress: action=trash&_wpnonce=…, /posts/3/delete …). */
+const DESTRUCTIVE_WORDS = new Set(['delete', 'trash', 'destroy', 'purge', 'remove', 'erase', 'wipe', 'drop']);
+/** Query parameters that carry an anti-CSRF token: a GET with one is usually meant to change something. */
+const NONCE_PARAM = /^(?:_?wpnonce|nonce|_?csrf(?:_?token)?|csrfmiddlewaretoken|_token|authenticity_token|xsrf(?:_?token)?)$/i;
+
+function urlWords(u: URL): string[] {
+  const parts = [u.pathname, ...[...u.searchParams].flat()];
+  return parts.flatMap((p) => p.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean);
+}
+
+export interface RiskEvidence {
+  risk: Risk;
+  /** What in the recording asks for it, e.g. "POST /wp-admin/post.php". */
+  reason: string;
+}
+
+/** The lowest risk one recorded action asks for, with the reason; undefined = nothing seen. */
+export function riskOfAction(a: RecordedAction): RiskEvidence | undefined {
+  let best: RiskEvidence | undefined;
+  const raise = (risk: Risk, reason: string) => {
+    if (!best || RISK_RANK[risk] > RISK_RANK[best.risk]) best = { risk, reason };
+  };
+  if (a.kind === 'upload') raise('write', '上传了文件');
+  for (const r of a.responses) {
+    if (r.at - a.at > MUTATION_WINDOW_MS) continue;
+    let u: URL;
+    try {
+      u = new URL(r.url);
+    } catch {
+      continue;
+    }
+    const what = `${r.method} ${u.origin}${u.pathname}`;
+    const destructive = r.method === 'DELETE' || urlWords(u).some((w) => DESTRUCTIVE_WORDS.has(w));
+    const write = !['GET', 'HEAD', 'OPTIONS'].includes(r.method);
+    const nonce = !write && [...u.searchParams.keys()].some((k) => NONCE_PARAM.test(k));
+    if ((write || nonce) && destructive) raise('destructive', `发出了 ${what}（像是删除操作）`);
+    else if (write) raise('write', `发出了 ${what}`);
+    else if (nonce) raise('write', `发出了带防伪令牌的 ${what}（这类 GET 通常会改动数据）`);
+  }
+  return best;
+}
+
+/** The lowest risk a set of recorded actions asks for: the system's floor; the rail may only be riskier. */
+export function riskFloor(actions: Array<{ a: RecordedAction; i: number }>): { risk: Risk; reasons: string[] } {
+  let risk: Risk = 'read';
+  const reasons: string[] = [];
+  for (const { a, i } of actions) {
+    const e = riskOfAction(a);
+    if (!e) continue;
+    if (RISK_RANK[e.risk] > RISK_RANK[risk]) risk = e.risk;
+    reasons.push(`${e.risk}：第 ${i + 1} 个录制操作${e.reason}`);
+  }
+  return { risk, reasons };
+}
+
 /** Try to explain `step` with recorded action `a`; returns extended samples or a reason. */
 function matchStep(step: Step, a: RecordedAction, base: string, samples: Samples, params: Record<string, ParamSchema>): Samples | { reason: 'D3' | 'D4'; message: string } {
   const k = actionOf(step);
@@ -336,6 +393,12 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
   for (const { a, i } of recorded) {
     if (used.has(i)) continue;
     warn('D8', '/steps', `第 ${i + 1} 个录制操作（${a.kind}）没有出现在 rail 中${isMutating(a) ? '；它发出过写请求' : ''}`);
+  }
+
+  // ---- D11 risk floor: what the recorded actions the rail uses actually sent
+  const floor = riskFloor(recorded.filter(({ i }) => used.has(i)));
+  if (RISK_RANK[doc.risk] < RISK_RANK[floor.risk]) {
+    err('D11', '/risk', `录制显示这些步骤至少是 ${floor.risk}，risk 不能更低（${floor.reasons.filter((r) => r.startsWith(floor.risk)).join('；')}）`);
   }
 
   return { diagnostics, mapping, samples };

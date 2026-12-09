@@ -572,6 +572,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | D8 | W | 录制中的操作没有出现在 rail 里 |
 | D9 | E / W | 录制时弹出过对话框的步骤必须声明 `dialog`，`type` 和 `action` 与作者当时的选择一致，`message_contains` 是录制到的提示文字的一部分，`prompt_text` 与作者的输入一致；没弹出对话框的步骤不得声明（作者未回答就结束录制时，只对 action 给出警告） |
 | D10 | W | 补充步骤（`added: true`，rail-spec.md 3.4）不与录制核对，逐个列出供作者审阅 |
+| D11 | E | 风险下限由录制决定，只升不降：rail 用到的录制操作上传过文件、发出过写请求（POST / PUT / PATCH / DELETE），或发出过带防伪令牌参数（`_wpnonce`、`csrf_token` 等）的 GET，至少为 `write`；这类请求的地址里有 delete、trash、destroy、purge、remove 等词，或方法是 DELETE，至少为 `destructive`。`pagerail record` 结束时也按整段录制把录制包的 risk 调到这个下限 |
 
 **补充步骤**：录制漏掉的少量步骤，Agent 可以在作者同意后补充（AGENT.md 要求先在对话里申请，PageRail 无法核实这一点）。它们受三道约束：
 静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截一切写请求（`WRITE_BLOCKED`，试跑和正式调用都生效）；
@@ -756,7 +757,7 @@ PageRail/
 
 | 层次 | 内容 | 环境 |
 |---|---|---|
-| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D10 | 无浏览器 |
+| 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D11 | 无浏览器 |
 | 组件 | Executor 对着**本地静态夹具页面**（`test/fixtures/*.html`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
 | 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；Alt+点击不被录入、开着 Inspector 时步骤照常送到 PageRail、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
 | 集成 | 三条 WordPress rail 的端到端调用（经 MCP 客户端） | Docker WordPress |

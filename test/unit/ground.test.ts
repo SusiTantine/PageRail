@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type DraftMeta, checkGrounding, unify } from '../../src/recorder/ground.js';
+import { type DraftMeta, checkGrounding, riskFloor, riskOfAction, unify } from '../../src/recorder/ground.js';
 import type { RecordedAction, Recording } from '../../src/recorder/record.js';
 import { compileRailObject } from '../../src/spec/compile.js';
 import type { Locator } from '../../src/spec/types.js';
@@ -75,6 +75,35 @@ describe('checkGrounding', () => {
     expect(errors(check({ ...base(), allowed_origins: [O, 'https://evil.example'] }))).toContain('D1 /allowed_origins');
     expect(errors(check({ ...base(), risk: 'read', steps: base().steps.map((s) => ({ ...(s as object), commit: undefined })) }))).toContain('D1 /risk');
     expect(errors(check({ ...base(), risk: 'destructive' }))).toEqual([]);
+  });
+
+  it('D11: what the recording sent sets the lowest risk, whatever was given at record time', () => {
+    // recorded with --risk read (e.g. run by an agent), but the click sent a POST
+    const readMeta = { ...META, risk: 'read' as const };
+    const readDoc = { ...base(), risk: 'read', steps: base().steps.map((s) => ({ ...(s as object), commit: undefined, expect: undefined })) };
+    expect(errors(check(readDoc, recording(), readMeta))).toContain('D11 /risk');
+    expect(errors(check(base(), recording(), readMeta))).toEqual([]);
+    // a read rail that leaves the POST out does not inherit it
+    const onlyRead = { ...readDoc, steps: readDoc.steps.slice(0, 2) };
+    expect(errors(check(onlyRead, recording(), readMeta))).not.toContain('D11 /risk');
+  });
+
+  it('D11: a GET with an anti-CSRF token counts as a write, a delete-like one as destructive', () => {
+    const get = (url: string) => act('click', { responses: [{ method: 'GET', url, status: 302, navigation: true, at: 1000 }] });
+    expect(riskOfAction(get(`${O}/wp-admin/edit.php?post_type=post`))).toBeUndefined();
+    expect(riskOfAction(get(`${O}/wp-admin/options.php?page=x&_wpnonce=abc`))?.risk).toBe('write');
+    expect(riskOfAction(get(`${O}/wp-admin/post.php?post=5&action=trash&_wpnonce=abc`))?.risk).toBe('destructive');
+    // a delete-like word alone in a plain GET (a page about deleting) is not evidence
+    expect(riskOfAction(get(`${O}/help/delete-account`))).toBeUndefined();
+    const del = act('click', { responses: [{ method: 'DELETE', url: `${O}/wp-json/wp/v2/posts/5`, status: 200, navigation: false, at: 1000 }] });
+    expect(riskOfAction(del)?.risk).toBe('destructive');
+    expect(riskOfAction(act('click', { responses: [{ method: 'POST', url: `${O}/api/deletePost`, status: 200, navigation: false, at: 1000 }] }))?.risk).toBe('destructive');
+    // requests long after the action are not attributed to it
+    expect(riskOfAction(act('click', { responses: [{ method: 'POST', url: `${O}/x`, status: 200, navigation: false, at: 999_999 }] }))).toBeUndefined();
+    expect(riskOfAction(act('upload'))?.risk).toBe('write');
+    const f = riskFloor([{ a: get(`${O}/wp-admin/post.php?post=5&action=trash&_wpnonce=abc`), i: 3 }]);
+    expect(f.risk).toBe('destructive');
+    expect(f.reasons[0]).toContain('第 4 个录制操作');
   });
 
   it('D2: steps that were never recorded are rejected; assert and wait_for are free', () => {

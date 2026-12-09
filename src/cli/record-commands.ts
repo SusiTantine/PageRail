@@ -18,7 +18,7 @@ import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
 import { buildRail } from '../recorder/build.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
-import { type DraftMeta, isMutating } from '../recorder/ground.js';
+import { type DraftMeta, isMutating, riskFloor } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
 import {
@@ -36,6 +36,7 @@ const RISKS = ['read', 'write', 'destructive'] as const;
 const collect = (v: string, prev: string[]) => [...prev, v];
 
 /** How the author's agent should invoke the CLI: from source (tsx) or the installed binary. */
+const RISK_ORDER = ['read', 'write', 'destructive'] as const;
 const cliPrefix = () => (import.meta.url.endsWith('.ts') ? 'npx tsx src/cli/index.ts' : 'pagerail');
 
 async function readParagraph(question: string): Promise<string> {
@@ -157,6 +158,15 @@ export function registerRecordCommands(program: Command): void {
       });
       const recording = await session.stop();
 
+      // the system's floor: what the recorded actions sent decides the lowest risk (only ever raised)
+      const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
+      if (RISK_ORDER.indexOf(floor.risk) > RISK_ORDER.indexOf(meta.risk)) {
+        console.log(`
+录制中看到的请求说明这个操作至少是 ${floor.risk}，risk 已从 ${meta.risk} 调高为 ${floor.risk}：`);
+        for (const r of floor.reasons) console.log(`  - ${r}`);
+        meta.risk = floor.risk;
+      }
+
       if (interactive) {
         const more = await readParagraph('\n录制结束。还有要补充的吗？（空行结束，直接回车跳过）');
         if (more.trim()) brief = brief.trim() ? `${brief.trim()}\n\n（录制后补充）\n${more}` : more;
@@ -177,7 +187,7 @@ export function registerRecordCommands(program: Command): void {
       console.log(`  1. 让你的 Agent 阅读 ${join(dir, 'AGENT.md')}，按要求编写 ${join(dir, `${name}.rail.yaml`)}`);
       console.log(`  2. Agent 用 ${cli} draft check ${name} 检查并修改，直到没有 error`);
       console.log(`  3. （可选）用新的数据试跑一次：${cli} draft try ${name}，在弹出的浏览器窗口里点击确认后执行（Agent 征得你同意后也可以发起）`);
-      console.log(`  4. 启用：${cli} draft accept ${name}（Agent 征得你同意后运行，或你在终端里审阅后确认）`);
+      console.log(`  4. 启用：${cli} draft accept ${name}（你或 Agent 运行都会弹出窗口，你在窗口里点“启用”后才生效）`);
       console.log(`  （不用 Agent 时：${cli} draft accept ${name} --baseline 审阅录制器自己的草稿）`);
     });
 

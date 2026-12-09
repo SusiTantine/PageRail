@@ -3,7 +3,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验尚未实现。
+**状态：开发中，核心链路可用。** 已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
 
 ---
 

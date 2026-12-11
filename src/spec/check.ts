@@ -2,7 +2,7 @@
  * Static checks R1–R17 (rail-spec.md 8). Runs on a document that already passed the meta-schema.
  */
 import { checkRegex, captureGroupCount } from './regex.js';
-import { pathRefs, scanTemplate } from './template.js';
+import { PARAM_REF, SNAKE_CASE, pathRefs, scanTemplate } from './template.js';
 import {
   type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type ScalarExtractor, type Step,
   ADDED_STEP_ACTIONS, MAX_ADDED_STEPS, NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf,
@@ -35,7 +35,6 @@ type Ctx = 'url' | 'literal' | 'css' | 'none';
 interface StringUse { path: string; ctx: Ctx; value: string }
 interface RegexUse { path: string; src: string }
 
-const SNAKE = /^[a-z][a-z0-9_]*$/;
 const ABSOLUTE_URL = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
 export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
@@ -120,7 +119,7 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
   for (const r of required) if (!(r in params)) err('R2', '/params/required', `required 引用了未声明的参数 "${r}"`);
   for (const [name, p] of Object.entries(params)) {
     const path = `/params/properties/${name}`;
-    if (!SNAKE.test(name)) err('R2', path, `参数名 "${name}" 须为 snake_case 且不以 "_" 开头`);
+    if (!SNAKE_CASE.test(name)) err('R2', path, `参数名 "${name}" 须为 snake_case 且不以 "_" 开头`);
     checkParamBounds(name, p, path, err);
     if (p.pattern !== undefined) regexes.push({ path: `${path}/pattern`, src: p.pattern });
   }
@@ -272,7 +271,7 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
     if (doc.risk === 'read') err('R19', path, 'upload 会把本地文件发送到网站，不能用于 read rail');
     else if (!step.commit && i < firstCommit) err('R19', path, 'upload 步骤须标 commit: true，或位于第一个 commit 步骤之后');
     for (const [j, f] of (step.files as string[]).entries()) {
-      const literal = f.replace(/\{\{[a-z][a-z0-9_]*\}\}/g, 'x');
+      const literal = f.replace(PARAM_REF, 'x');
       if (/[\\/]|^\.\.?$|\0/.test(literal)) err('R19', `/steps/${i}/files/${j}`, '文件名只能是上传目录里的文件名，不能包含路径');
     }
   });
@@ -302,7 +301,7 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
   }
 
   function checkExtractor(name: string, ex: Extractor, path: string, inList: boolean) {
-    if (!SNAKE.test(name)) err('R8', path, `输出字段名 "${name}" 须为 snake_case`);
+    if (!SNAKE_CASE.test(name)) err('R8', path, `输出字段名 "${name}" 须为 snake_case`);
     if (name.endsWith('_truncated')) err('R8', path, `输出字段名不能以 "_truncated" 结尾（保留给截断标记）`);
     if (ex.from === 'list') {
       locator(ex.each, `${path}/each`);

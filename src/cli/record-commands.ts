@@ -27,6 +27,7 @@ import {
   type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
 } from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
+import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
 import { describeLocator } from '../executor/locator.js';
 import { type ParamSchema, RISKS, actionOf, riskRank } from '../spec/types.js';
 import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, type RailReviewStep, confirmRail } from '../rail-confirm.js';
@@ -100,7 +101,7 @@ export function registerRecordCommands(program: Command): void {
       risk: string; site: string; rails: string; profile?: string; allowOrigin: string[]; start?: string; brief?: string;
       drafts: string; literal?: boolean; force?: boolean; channel?: string; inspector: boolean;
     }) => {
-      if (!/^[a-z][a-z0-9_]{2,63}$/.test(name)) throw new Error('rail 名须匹配 ^[a-z][a-z0-9_]{2,63}$');
+      if (!new RegExp(RAIL_NAME_PATTERN).test(name)) throw new Error(`rail 名须匹配 ${RAIL_NAME_PATTERN}`);
       if (!(RISKS as readonly string[]).includes(opts.risk)) throw new Error('--risk 须为 read、write 或 destructive');
       const site = loadSites(opts.rails).get(opts.site);
       if (!site) throw new Error(`站点表（${opts.rails}/sites.yaml）里没有站点 "${opts.site}"：先用 pagerail site put 登记（pagerail site ls 查看已有站点）`);

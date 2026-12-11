@@ -19,6 +19,7 @@ import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails-
 import { findSite, loadSites } from '../sites.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
+import { SNAKE_CASE } from '../spec/template.js';
 import { registerRecordCommands } from './record-commands.js';
 
 const program = new Command();
@@ -347,7 +348,7 @@ program
   .option('--channel <channel>', 'browser channel, e.g. msedge')
   .description('log in manually in a browser window and save the session (PageRail never types your password)')
   .action(async (name: string, opts: { origin?: string; loginUrlPattern?: string; start: string; channel?: string }) => {
-    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error('profile 名须为 snake_case');
+    if (!SNAKE_CASE.test(name)) throw new Error('profile 名须为 snake_case');
     const configPath = paths.profileConfig(name);
     let profile: AuthProfile;
     if (existsSync(configPath)) profile = loadProfile(name);

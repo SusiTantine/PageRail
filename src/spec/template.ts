@@ -1,7 +1,15 @@
 /** `{{param}}` templates (rail-spec.md 7). No expressions, filters, nesting or defaults. */
 
 const TEMPLATE = /\{\{([^{}]*)\}\}/g;
-const PARAM_NAME = /^[a-z][a-z0-9_]*$/;
+const SNAKE_SRC = '[a-z][a-z0-9_]*';
+/** Names of parameters, output fields and auth profiles. */
+export const SNAKE_CASE = new RegExp(`^${SNAKE_SRC}$`);
+/** Well-formed `{{param}}` references (global: use with matchAll / replace only). */
+export const PARAM_REF = new RegExp(`\\{\\{(${SNAKE_SRC})\\}\\}`, 'g');
+/** The parameter name when `s` is exactly one `{{param}}` and nothing else. */
+export const soleRef = (s: string): string | undefined => new RegExp(`^\\{\\{(${SNAKE_SRC})\\}\\}$`).exec(s)?.[1];
+/** A file name `<snake_case><suffix>`; group 1 is the name. */
+export const snakeFileName = (suffix: string) => new RegExp(`^(${SNAKE_SRC})${suffix.replace(/[.]/g, '\\.')}$`);
 
 export interface TemplateScan {
   refs: string[];
@@ -14,7 +22,7 @@ export function scanTemplate(s: string): TemplateScan {
   let malformed: string | undefined;
   for (const m of s.matchAll(TEMPLATE)) {
     const inner = m[1] ?? '';
-    if (PARAM_NAME.test(inner)) refs.push(inner);
+    if (SNAKE_CASE.test(inner)) refs.push(inner);
     else malformed ??= m[0];
   }
   if (!malformed && s.replace(TEMPLATE, '').includes('{{')) malformed = '{{';

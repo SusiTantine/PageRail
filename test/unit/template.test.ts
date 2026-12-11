@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pathRefs, render, scanTemplate, templateValue } from '../../src/spec/template.js';
+import { pathRefs, render, scanTemplate, snakeFileName, soleRef, templateValue } from '../../src/spec/template.js';
 
 describe('scanTemplate', () => {
   it('finds references', () => {
@@ -43,5 +43,18 @@ describe('render', () => {
   it('pathRefs lists the parameters in the path part only', () => {
     expect(pathRefs('/a/{{x}}/b?c={{y}}#{{z}}')).toEqual(['x']);
     expect(pathRefs('/a/{{x}}')).toEqual(['x']);
+  });
+});
+
+describe('shared name patterns', () => {
+  it('soleRef only accepts a string that is exactly one reference', () => {
+    expect(soleRef('{{password}}')).toBe('password');
+    expect(soleRef('x{{password}}')).toBeUndefined();
+    expect(soleRef('{{Password}}')).toBeUndefined();
+  });
+  it('snakeFileName escapes the suffix and captures the name', () => {
+    expect(snakeFileName('.state.json').exec('wp_admin.state.json')?.[1]).toBe('wp_admin');
+    expect(snakeFileName('.state.json').exec('wp_admin_statexjson')).toBeNull();
+    expect(snakeFileName('.yaml').exec('_x.yaml')).toBeNull();
   });
 });

@@ -17,7 +17,7 @@ import type { Diagnostic } from '../spec/check.js';
 import { type CompiledRail, DEFAULT_IDEMPOTENCY_WINDOW_MS } from '../spec/compile.js';
 import { normalize } from '../spec/normalize.js';
 import { compileRailRegex } from '../spec/regex.js';
-import { render, templateValue } from '../spec/template.js';
+import { PARAM_REF, render, soleRef, templateValue } from '../spec/template.js';
 import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf, maxRisk, riskRank } from '../spec/types.js';
 import { isWriteMethod } from '../http.js';
 import { MUTATION_WINDOW_MS, buildRail, isMutating } from './build.js';
@@ -40,7 +40,6 @@ export interface GroundingResult {
   samples: Record<string, unknown>;
 }
 
-const TEMPLATE = /\{\{([a-z][a-z0-9_]*)\}\}/g;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 type Samples = Record<string, unknown>;
 type Ctx = 'literal' | 'url' | 'css';
@@ -66,7 +65,7 @@ export function unify(template: string, actual: string, ctx: Ctx, samples: Sampl
   const order: string[] = [];
   let re = '^';
   let last = 0;
-  for (const m of template.matchAll(TEMPLATE)) {
+  for (const m of template.matchAll(PARAM_REF)) {
     re += escapeRe(template.slice(last, m.index));
     const name = m[1] as string;
     if (name in samples) {
@@ -227,8 +226,8 @@ function matchStep(step: Step, a: RecordedAction, base: string, samples: Samples
   if (k === 'fill') {
     const v = s.value as string;
     if (a.sensitive) {
-      const m = /^\{\{([a-z][a-z0-9_]*)\}\}$/.exec(v);
-      if (!m || params[m[1] as string]?.['x-sensitive'] !== true) {
+      const ref = soleRef(v);
+      if (!ref || params[ref]?.['x-sensitive'] !== true) {
         return { reason: 'D4', message: '录制的是密码类输入：value 必须只是一个声明了 x-sensitive 的参数' };
       }
       return out;

@@ -5,6 +5,9 @@
 import { DURATION_PATTERN } from './duration.js';
 import { ACTION_KEYS, LOCATOR_PRIMARY_KEYS } from './types.js';
 
+/** Rail names: also checked by the CLI before recording. */
+export const RAIL_NAME_PATTERN = '^[a-z][a-z0-9_]{2,63}$';
+
 const str = { type: 'string' } as const;
 const nonEmpty = { type: 'string', minLength: 1 } as const;
 const duration = { type: 'string', pattern: DURATION_PATTERN } as const;
@@ -270,7 +273,7 @@ export const railMetaSchema = {
   definitions: { locator, expect, scalarExtractor },
   properties: {
     spec_version: { const: 1 },
-    name: { type: 'string', pattern: '^[a-z][a-z0-9_]{2,63}$' },
+    name: { type: 'string', pattern: RAIL_NAME_PATTERN },
     description: { type: 'string', minLength: 1, maxLength: 500 },
     risk: { enum: ['read', 'write', 'destructive'] },
     site: { type: 'string', pattern: '^[a-z][a-z0-9]{1,15}$' },

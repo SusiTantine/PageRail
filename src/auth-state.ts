@@ -22,6 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { paths } from './paths.js';
+import { snakeFileName } from './spec/template.js';
 
 export interface StorageState {
   cookies: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' }>;
@@ -141,7 +142,7 @@ export function profileStatePath(name: string): string {
  * (e.g. a test's scripted login) is passed through.
  */
 export async function resolveStorageState(path: string, origins?: readonly string[]): Promise<string | StorageState> {
-  const m = /^([a-z][a-z0-9_]*)\.state\.json$/.exec(path.split(/[\\/]/).at(-1) ?? '');
+  const m = snakeFileName('.state.json').exec(path.split(/[\\/]/).at(-1) ?? '');
   if (m?.[1] && path === paths.profileStateLegacy(m[1])) {
     const state = JSON.parse(readFileSync(path, 'utf8')) as StorageState;
     // keep the whole state: the profile's origin is not known here, the per-call filter below still applies

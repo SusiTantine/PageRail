@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { paths } from './paths.js';
+import { snakeFileName } from './spec/template.js';
 
 export interface AuthProfile {
   name: string;
@@ -35,7 +36,7 @@ export function loadAllProfiles(dir = paths.profilesDir()): Map<string, AuthProf
   const out = new Map<string, AuthProfile>();
   if (!existsSync(dir)) return out;
   for (const f of readdirSync(dir)) {
-    const m = /^([a-z][a-z0-9_]*)\.yaml$/.exec(f);
+    const m = snakeFileName('.yaml').exec(f);
     if (m?.[1]) out.set(m[1], parseProfile(m[1], readFileSync(join(dir, f), 'utf8')));
   }
   return out;

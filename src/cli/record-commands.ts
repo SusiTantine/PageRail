@@ -28,7 +28,7 @@ import {
 import { formatDiagnostic } from '../spec/compile.js';
 import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
 import { type ParamSchema, RISKS, riskRank } from '../spec/types.js';
-import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, confirmRail } from '../rail-confirm.js';
+import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, confirmRail } from '../confirm/rail-confirm.js';
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../sites.js';

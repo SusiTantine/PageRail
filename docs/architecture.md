@@ -217,7 +217,7 @@ interface Gateway {
 | `status` | `pending → approved → used`；`pending → denied`；过期 `expired` |
 | `expires_at` | pending：创建后 4 小时（够一整批操作做完再统一审批）；approved：**批准时**重新计时 1 小时（Agent 逐条串行重试） |
 
-- **批量审阅**（`pagerail review`，`src/gateway/approval-window.ts`）：
+- **批量审阅**（`pagerail review`，`src/confirm/approval-window.ts`）：
   1. 需要审批的调用**不执行、也不立即弹窗**：Gateway 创建或复用待审批项，返回 `PENDING_APPROVAL`，提示 Agent 继续处理这一批里的其余操作。
      Agent 在用户做决定前带 `_approval_id` 重试，返回同一条待审批项和同样的提示。
   2. 一批做完后，Agent 在后台运行 `pagerail review`。它不经过 MCP，因此不受 MCP 请求超时限制，会一直等到用户提交或关闭窗口（审批过期前）。
@@ -449,7 +449,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail site rm <code>` | 删除没有 rail 引用的站点 |
 
 `rail put` / `rm`、`site put` / `rm` 与 `draft accept` 共用同一套写入逻辑（`src/rails-admin.ts`）。作者的 Agent 在对话中得到作者明确许可后可以运行它们（`skills/pagerail/SKILL.md`）；
-新增或修改 rail（`rail put`、`draft accept`）还要作者在确认窗口（`src/rail-confirm.ts`）里点击"启用"：窗口只认真实点击，写入时如果文件已不是作者看到的版本则不写。
+新增或修改 rail（`rail put`、`draft accept`）还要作者在确认窗口（`src/confirm/rail-confirm.ts`）里点击"启用"：窗口只认真实点击，写入时如果文件已不是作者看到的版本则不写。
 删除 rail、增删改站点不弹窗：删除只会减少 Agent 能做的事；站点地址变化时，引用它的 rail 必须仍能通过检查（地址须在 `allowed_origins` 中），不能借此放宽域名锁。
 运行中的 MCP 服务通过热重载（4.4）自动生效。
 
@@ -601,7 +601,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
    `not_confirmed` / `duplicates_recording` / `no_trial_data` / `invalid_params` / `check_failed`），提示信息输出到 stderr。
    结果（不含参数值）保存在 `~/.pagerail/drafts/<name>/`，连同所试 rail 内容的哈希和发起方。
 
-**`pagerail draft accept <name>`**：重新执行全部检查，通过后打开确认窗口（`src/rail-confirm.ts`），作者点击"启用"才写入 `rails/<name>.rail.yaml`。
+**`pagerail draft accept <name>`**：重新执行全部检查，通过后打开确认窗口（`src/confirm/rail-confirm.ts`），作者点击"启用"才写入 `rails/<name>.rail.yaml`。
 AGENT.md 要求 Agent 先在对话里说明 rail 做什么、风险等级、参数、会改动数据的步骤、补充的步骤和试跑结果，作者同意后再运行；但对话由 Agent 控制，所以最终确认放在窗口里。
 窗口只展示 PageRail 自己记录和计算的内容：rail 原文（替换已有 rail 时是逐行改动）、每一步对应的录制操作与录制时发出的写请求和页面跳转（补充步骤标为"补充"）、warning、
 风险下限及其依据（录制时指定的级别、录制到的写请求、作者录制时的标注，见 D11）、试跑情况（未试跑 / 成功 / 失败，由谁发起，试跑之后 rail 是否有修改），
@@ -730,7 +730,8 @@ PageRail/
     spec/        types.ts  meta-schema.ts  check.ts（R1–R22）  compile.ts  template.ts  normalize.ts
                  idempotency.ts  duration.ts  regex.ts
     gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批）  batch.ts  result.ts  audit.ts  ids.ts
-                 approval-window.ts（pagerail review 的审批窗口）
+    confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
+                 browser-confirm.ts（共用的可信点击判定）
     browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
     executor/    executor.ts  expect.ts  extract.ts  uploads.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
@@ -740,8 +741,6 @@ PageRail/
     cli/         index.ts  record-commands.ts
     runtime.ts         # 组装 Store / Gateway / Executor
     rails-admin.ts     # rail 目录的读写（预览、带版本校验的写入）
-    rail-confirm.ts    # 启用 rail 的确认窗口
-    browser-confirm.ts # 确认窗口共用的可信点击
     auth-state.ts      # 登录态加密保存与读取
     login.ts           # 手动登录时打开浏览器、抓取登录态
     profiles.ts  sites.ts  paths.ts  errors.ts  display.ts

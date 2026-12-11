@@ -1,5 +1,5 @@
 /**
- * Batch approval review (`pagerail review`, src/gateway/approval-window.ts) with a real browser: calls
+ * Batch approval review (`pagerail review`, src/confirm/approval-window.ts) with a real browser: calls
  * that need approval are only recorded; after the batch one window lists them all; the person decides per
  * operation, and only their clicks count.
  */
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult } from '../../src/executor/executor.js';
-import { reviewApprovals } from '../../src/gateway/approval-window.js';
+import { reviewApprovals } from '../../src/confirm/approval-window.js';
 import { Gateway, type RailExecutor } from '../../src/gateway/gateway.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { openDb } from '../../src/store/db.js';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProxyConfigError, proxyFromEnv, proxyLaunchOptions } from '../../src/proxy.js';
+import { ProxyConfigError, proxyFromEnv, proxyLaunchOptions } from '../../src/browser/proxy.js';
 
 describe('PAGERAIL_PROXY', () => {
   it('is off unless set', () => {

@@ -1,10 +1,10 @@
 /**
  * Enabling a rail (`draft accept`, `rail put`) waits for the person's click in a window
- * (src/rail-confirm.ts): a script cannot decide, and the page shows the facts, not the agent's notes.
+ * (src/confirm/rail-confirm.ts): a script cannot decide, and the page shows the facts, not the agent's notes.
  */
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { type RailReview, confirmRail, lineDiff } from '../../src/rail-confirm.js';
+import { type RailReview, confirmRail, lineDiff } from '../../src/confirm/rail-confirm.js';
 import { compileRailObject } from '../../src/spec/compile.js';
 
 const rail = compileRailObject({

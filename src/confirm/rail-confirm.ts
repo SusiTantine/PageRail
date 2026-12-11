@@ -12,9 +12,9 @@
  */
 import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
-import { escapeUnsafe } from './display.js';
-import type { CompiledRail } from './spec/compile.js';
-import { launchBrowser } from './browser/launch.js';
+import { escapeUnsafe } from '../display.js';
+import type { CompiledRail } from '../spec/compile.js';
+import { launchBrowser } from '../browser/launch.js';
 
 export interface RailReviewStep {
   /** e.g. "3. click [commit]". */

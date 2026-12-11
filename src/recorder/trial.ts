@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
-import { DECISION_SCRIPT, waitForDecision } from '../browser-confirm.js';
+import { DECISION_SCRIPT, waitForDecision } from '../confirm/browser-confirm.js';
 import { type ExecResult, Executor } from '../executor/executor.js';
 import { paths } from '../paths.js';
 import type { AuthProfile } from '../profiles.js';

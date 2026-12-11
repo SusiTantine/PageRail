@@ -6,7 +6,7 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { describeLocator } from '../browser/locator.js';
 import { isWriteMethod } from '../http.js';
-import type { RailReview, RailReviewStep } from '../rail-confirm.js';
+import type { RailReview, RailReviewStep } from '../confirm/rail-confirm.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { actionOf } from '../spec/types.js';
 import { buildRail, isMutating } from './build.js';

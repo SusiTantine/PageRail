@@ -13,7 +13,7 @@
  * submit. The window is its own visible browser, whether or not rails run headless.
  */
 import type { Page } from 'playwright';
-import { DECISION_SCRIPT, waitForDecision } from '../browser-confirm.js';
+import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
 import type { ApprovalRow } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { launchBrowser } from '../browser/launch.js';

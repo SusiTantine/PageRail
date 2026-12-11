@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { parse, stringify } from 'yaml';
 import { acceptDraft } from '../../src/cli/record-commands.js';
-import { confirmRail } from '../../src/rail-confirm.js';
+import { confirmRail } from '../../src/confirm/rail-confirm.js';
 import { writeBundle } from '../../src/recorder/bundle.js';
 import { checkDraft } from '../../src/recorder/draft.js';
 import {

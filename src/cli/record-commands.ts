@@ -11,15 +11,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { profileStatePath } from '../auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
-import { buildRail, isMutating } from '../recorder/build.js';
+import { buildRail } from '../recorder/build.js';
+import { buildAcceptReview } from '../recorder/accept.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
-import { isWriteMethod } from '../http.js';
 import { type DraftMeta, recordingFloor } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
@@ -28,9 +27,8 @@ import {
 } from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
-import { describeLocator } from '../executor/locator.js';
-import { type ParamSchema, RISKS, actionOf, riskRank } from '../spec/types.js';
-import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, type RailReviewStep, confirmRail } from '../rail-confirm.js';
+import { type ParamSchema, RISKS, riskRank } from '../spec/types.js';
+import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, confirmRail } from '../rail-confirm.js';
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../sites.js';
@@ -391,57 +389,14 @@ export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptI
       + `（${!trial ? '还没有试跑' : !trial.ok ? '上次试跑失败' : '试跑之后 rail 有修改'}）：先运行 ${cliPrefix()} draft try ${name}。`);
     return finish('trial_required', { added_steps: added }, 1);
   }
-  const tried = !trial
-    ? '还没有试跑'
-    : `试跑${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
-      + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`
-      + (trialChanged ? '；试跑之后 rail 有修改' : '');
-
   // 1. the person decides in a window, whoever started this (an interactive terminal proves nothing)
-  const actions = c.record.recording.actions;
-  const steps: RailReviewStep[] = c.rail.doc.steps.map((step, i) => {
-    const k = actionOf(step);
-    const idx = c.grounding?.mapping[i];
-    const a = idx === null || idx === undefined ? undefined : actions[idx];
-    const facts: string[] = [];
-    if (a) {
-      facts.push(`录制操作 ${idx! + 1}：${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}`);
-      const seen = a.responses.filter((r) => r.navigation || isWriteMethod(r.method));
-      for (const r of seen.slice(0, 8)) facts.push(`录制时发出：${r.method} ${r.url} → ${r.status}${r.navigation ? '（页面跳转）' : ''}`);
-      if (seen.length > 8) facts.push(`……另有 ${seen.length - 8} 个请求`);
-    } else facts.push(step.added ? '录制中没有这一步（Agent 补充）' : '检查步骤，不操作页面');
-    return {
-      text: `${i + 1}. ${k}${step.commit ? ' [commit]' : ''}${step.added ? ' [补充]' : ''}`,
-      facts,
-      strong: !!step.commit || (!!a && isMutating(a)),
-    };
-  });
   const previous = existsSync(out) ? readFileSync(out, 'utf8') : undefined;
-  // the facts PageRail itself holds: the risk floor, and the skeleton it builds from the authoritative recording
-  const { meta, recording } = c.record;
-  const floor = recordingFloor(recording, meta.risk);
-  let skeleton: { built: string; agent: string } | undefined;
-  if (!opts.baseline) {
-    try {
-      // both sides through the same serializer: only content differences show, not formatting or comments
-      const built = buildRail(recording, {
-        name, risk: c.rail.doc.risk, ...(meta.site ? { site: meta.site } : {}), ...(meta.auth_profile ? { authProfile: meta.auth_profile } : {}),
-      });
-      skeleton = { built: stringifyYaml(built.doc), agent: stringifyYaml(parseYaml(c.source)) };
-    } catch {
-      /* nothing to compare with */
-    }
-  }
+  const review = buildAcceptReview({ ...c, rail: c.rail, grounding: c.grounding, source: c.source }, {
+    ...(previous !== undefined ? { previous } : {}), startedBy: tty ? 'terminal' : 'agent',
+    ...(trial ? { trial } : {}), trialChanged, ...(opts.baseline ? { baseline: true } : {}),
+  });
   say(`将打开窗口展示 rail ${name}；在窗口里点击“启用”之前不会写入。`);
-  const outcome = await io.confirm(
-    {
-      rail: c.rail, source: c.source, ...(previous !== undefined ? { previous } : {}), startedBy: tty ? 'terminal' : 'agent', steps,
-      warnings: c.diagnostics.filter((d) => d.level === 'warning').map((d) => formatDiagnostic(d).trim()),
-      notes: [tried],
-      floor,
-      ...(skeleton !== undefined ? { skeleton } : {}),
-    },
-  );
+  const outcome = await io.confirm(review);
   if (outcome !== 'confirmed') {
     say(`没有启用：${NOT_CONFIRMED_TEXT[outcome]}。`);
     return finish('not_confirmed', { reason: outcome }, 1);

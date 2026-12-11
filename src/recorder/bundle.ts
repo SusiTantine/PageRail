@@ -16,7 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paths } from '../paths.js';
-import { MUTATION_WINDOW_MS } from './build.js';
+import { isMutating } from './build.js';
 import type { DraftMeta } from './ground.js';
 import type { Recording } from './record.js';
 
@@ -42,7 +42,7 @@ export function agentView(rec: Recording, meta: DraftMeta, brief: string, notes:
       ...(a.kind === 'upload' ? { files: a.files ?? [] } : {}),
       ...(a.kind === 'goto' ? { url: a.url, ...(a.auto ? { not_triggered_by_a_click: true } : {}) } : {}),
       ...(a.kind === 'extract' ? { output_field_hint: a.hint ?? '' } : {}),
-      sent_write_request: a.responses.some((r) => !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS),
+      sent_write_request: isMutating(a),
       ...(a.dialogs.length ? { dialog_answers: a.dialogs.map((d) => ({ type: d.type, action: d.action ?? null, ...(d.promptText !== undefined ? { prompt_text: d.promptText } : {}) })) } : {}),
       page: {
         candidates: a.candidates,

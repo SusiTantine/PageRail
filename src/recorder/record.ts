@@ -12,6 +12,7 @@
  */
 import { type Browser, type BrowserContext, type FrameLocator, type Page, type Request, chromium } from 'playwright';
 import { installDomainLock } from '../executor/domain-lock.js';
+import { isWriteMethod } from '../http.js';
 import { describeLocator, toLocator } from '../executor/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
@@ -684,7 +685,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
     if (!isMain(req)) return;
     const type = req.resourceType();
     const nav = req.isNavigationRequest();
-    if (!(nav || ((type === 'xhr' || type === 'fetch') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method())))) return;
+    if (!(nav || ((type === 'xhr' || type === 'fetch') && isWriteMethod(req.method())))) return;
     responses.push({ method: req.method(), url: req.url(), status: resp.status(), navigation: nav, at: sentAt.get(firstRequest(req)) ?? Date.now() });
   });
 

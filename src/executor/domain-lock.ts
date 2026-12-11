@@ -5,6 +5,7 @@
  *  3. request events: detect redirect hops that bypassed the route (multi-hop chains) — after the fact
  */
 import type { BrowserContext, Page, Request, Route } from 'playwright';
+import { isWriteMethod } from '../http.js';
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const PASS_SCHEMES = new Set(['about:', 'data:', 'blob:']);
@@ -24,8 +25,6 @@ export interface DomainLock {
   /** Clear what the previous call recorded (a context shared by the items of a batch, executor.ts). */
   reset(): void;
 }
-
-const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export async function installDomainLock(
   context: BrowserContext,
@@ -82,7 +81,7 @@ export async function installDomainLock(
       flag(req, origin === 'null' ? scheme : origin);
       return route.abort('blockedbyclient');
     }
-    if (lock.blockWrites && !READ_METHODS.has(req.method())) {
+    if (lock.blockWrites && isWriteMethod(req.method())) {
       lock.writeViolation ??= req.method(); // method only: the URL may carry parameter values
       return route.abort('blockedbyclient');
     }

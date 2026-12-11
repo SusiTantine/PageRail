@@ -20,7 +20,8 @@ import { paths } from '../paths.js';
 import type { AuthProfile } from '../profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
-import { type GroundingResult, isMutating } from './ground.js';
+import { isMutating } from './build.js';
+import type { GroundingResult } from './ground.js';
 import type { Recording } from './record.js';
 
 export const TRIAL_FILE = 'trial.json';

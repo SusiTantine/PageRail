@@ -19,7 +19,8 @@ import { normalize } from '../spec/normalize.js';
 import { compileRailRegex } from '../spec/regex.js';
 import { render, templateValue } from '../spec/template.js';
 import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf } from '../spec/types.js';
-import { MUTATION_WINDOW_MS, buildRail } from './build.js';
+import { isWriteMethod } from '../http.js';
+import { MUTATION_WINDOW_MS, buildRail, isMutating } from './build.js';
 import type { RecordedAction, Recording } from './record.js';
 
 export interface DraftMeta {
@@ -125,10 +126,6 @@ const RECORDED_KIND: Partial<Record<string, RecordedAction['kind']>> = {
   goto: 'goto', click: 'click', dblclick: 'dblclick', hover: 'hover', fill: 'fill', clear: 'fill', select: 'select', check: 'check', uncheck: 'uncheck', press: 'press', upload: 'upload',
 };
 
-/** The recorded action sent a write request (anything but GET / HEAD / OPTIONS) right after it. */
-export const isMutating = (a: RecordedAction) =>
-  a.responses.some((r) => !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS);
-
 // ---- risk floor from what the recording shows (only ever raises the risk; never lowered by the agent)
 
 /** Words in a request URL that name a deletion (WordPress: action=trash&_wpnonce=…, /posts/3/delete …). */
@@ -164,7 +161,7 @@ export function riskOfAction(a: RecordedAction): RiskEvidence | undefined {
     }
     const what = `${r.method} ${u.origin}${u.pathname}`;
     const destructive = r.method === 'DELETE' || urlWords(u).some((w) => DESTRUCTIVE_WORDS.has(w));
-    const write = !['GET', 'HEAD', 'OPTIONS'].includes(r.method);
+    const write = isWriteMethod(r.method);
     const nonce = !write && [...u.searchParams.keys()].some((k) => NONCE_PARAM.test(k));
     if ((write || nonce) && destructive) raise('destructive', `发出了 ${what}（像是删除操作）`);
     else if (write) raise('write', `发出了 ${what}`);

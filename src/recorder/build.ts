@@ -4,6 +4,7 @@
  * The draft is meant to be reviewed: everything the recorder had to guess is reported in `notes`
  * (whole file) or `stepNotes` (per step), which to-yaml.ts writes as YAML comments.
  */
+import { isWriteMethod } from '../http.js';
 import type { DialogSpec, Expect, Extractor, Locator, ParamSchema, RailDoc, Risk, Step } from '../spec/types.js';
 import type { ObservedResponse, RecordedAction, Recording, StatusSeen } from './record.js';
 
@@ -105,8 +106,11 @@ const sameOriginPath = (url: string, base: string): string => {
 };
 
 const stripHash = (url: string) => url.replace(/#.*$/, '');
-const isMutation = (r: ObservedResponse, a: RecordedAction) =>
-  !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && r.at - a.at <= MUTATION_WINDOW_MS;
+/** A write request (not GET / HEAD / OPTIONS) sent within MUTATION_WINDOW_MS of the action. */
+export const isMutation = (r: ObservedResponse, a: RecordedAction) => isWriteMethod(r.method) && r.at - a.at <= MUTATION_WINDOW_MS;
+
+/** The recorded action sent a write request right after it. */
+export const isMutating = (a: RecordedAction) => a.responses.some((r) => isMutation(r, a));
 
 function locatorNote(a: RecordedAction): string | undefined {
   if (!a.pick) return undefined;
@@ -249,7 +253,7 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
   // ---- commit steps
   const writeLike = opts.risk !== 'read';
   // uploading sends a local file to the site: always a side effect (R19)
-  const mutating = actions.map((a) => a.kind === 'upload' || a.responses.some((r) => isMutation(r, a)));
+  const mutating = actions.map((a) => a.kind === 'upload' || isMutating(a));
   let lastCommit = -1;
   if (writeLike) {
     mutating.forEach((m, i) => {

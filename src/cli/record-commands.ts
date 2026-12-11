@@ -19,7 +19,9 @@ import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
 import { buildRail } from '../recorder/build.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
-import { type DraftMeta, isMutating, riskFloor } from '../recorder/ground.js';
+import { isWriteMethod } from '../http.js';
+import { isMutating } from '../recorder/build.js';
+import { type DraftMeta, riskFloor } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
 import {
@@ -432,7 +434,7 @@ export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptI
     const facts: string[] = [];
     if (a) {
       facts.push(`录制操作 ${idx! + 1}：${a.kind}${a.pick ? ` ${describeLocator(a.pick.locator)}` : a.url ? ` ${a.url}` : ''}`);
-      const seen = a.responses.filter((r) => r.navigation || !['GET', 'HEAD', 'OPTIONS'].includes(r.method));
+      const seen = a.responses.filter((r) => r.navigation || isWriteMethod(r.method));
       for (const r of seen.slice(0, 8)) facts.push(`录制时发出：${r.method} ${r.url} → ${r.status}${r.navigation ? '（页面跳转）' : ''}`);
       if (seen.length > 8) facts.push(`……另有 ${seen.length - 8} 个请求`);
     } else facts.push(step.added ? '录制中没有这一步（Agent 补充）' : '检查步骤，不操作页面');

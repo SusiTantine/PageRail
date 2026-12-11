@@ -139,7 +139,7 @@ params:
 | `upload` | `upload: <Locator>`，`files: [<模板串>, …]` | 选择要上传的文件（见 3.3） |
 | `wait_for` | `wait_for: { visible \| hidden: <Locator> }` 或 `{ url_matches: <regex> }` | 显式等待 |
 | `assert` | `assert: <Expect>` | 纯检查，不操作页面；常用于前置核对 |
-| `custom` | `custom: <动作名>`，`args: { … }` | 调用在代码中注册的自定义动作（见 3.1） |
+| `custom` | `custom: <动作名>`，`args: { … }` | 保留字段，当前不可用（见 3.1） |
 
 公共字段：
 
@@ -160,35 +160,8 @@ Playwright 在每个动作前会自动等待元素满足可操作条件（已挂
 
 ### 3.1 自定义动作
 
-白名单覆盖不了的交互（拖拽排序、需要格式操作的富文本等；纯文本的 contenteditable 可以直接用 `fill`）用自定义动作扩展。自定义动作**写在代码里**（`src/actions/`），
-经过代码审阅后注册；YAML 中只能按名字引用，**不能在 YAML 里写 JS**。
-
-```ts
-// src/actions/tinymce-set-text.ts
-export default defineAction({
-  name: 'tinymce_set_text',
-  description: '在 Classic Editor 的 TinyMCE 编辑器中设置纯文本正文',
-  mutates: false,                       // 本动作是否可能改动网站数据
-  args: {                               // 参数 schema（与 1.1 相同的受限子集），模板渲染后用 ajv 校验
-    type: 'object',
-    required: ['text'],
-    properties: { text: { type: 'string', maxLength: 5000 } },
-  },
-  async run({ page, args, locate, signal }) {
-    // 只能使用传入的 page / locate；执行受域名锁、步骤超时与审计约束
-  },
-});
-```
-
-```yaml
-- custom: tinymce_set_text
-  args: { text: "{{body}}" }
-```
-
-约束：
-- `args` 中可以使用模板。Gateway 在**入队前**渲染并按动作声明的 schema 校验，不通过即 `INVALID_PARAMS`（`REJECTED`，不会产生副作用）。
-- `mutates: true` 的动作不能出现在 read rail 中；在 write / destructive rail 中，所在步骤必须标 `commit: true`，或位于第一个 commit 步骤之后（R15）。
-- 自定义动作同样适用公共字段 `expect`、`timeout`、`description`。
+`custom` 是为白名单覆盖不了的交互（拖拽排序、需要格式操作的富文本等）保留的字段。当前没有注册任何自定义动作，
+使用 `custom` 的 rail 会在 R15 处被拒绝；纯文本的 contenteditable 可以直接用 `fill`。YAML 中**不能写 JS**。
 
 ### 3.2 对话框
 

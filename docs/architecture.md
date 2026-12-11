@@ -368,8 +368,7 @@ interface ExecResult {
 - 步骤默认超时 10 秒，可在步骤上覆盖；没有任何固定 `sleep`。
 - 页面对话框（`alert` / `confirm` / `prompt` / `beforeunload`）只按当前步骤的 `dialog` 声明回答（rail-spec.md 3.2）。没有声明、类型或提示文字对不上、同一步出现第二个对话框时，**不回答它**，立即以 `DIALOG_UNEXPECTED` 停止（未回答的对话框会阻塞页面，因此不等步骤超时）；声明了却在步骤超时前没有出现，为 `ASSERTION_FAILED`。错误信息不包含对话框的文字。
 - 补充步骤（`added: true`，rail-spec.md 3.4）：从这一步开始到下一个非补充步骤开始，域名锁的路由同时拦截写请求（GET / HEAD / OPTIONS 以外的方法），在发出前中止，调用以 `WRITE_BLOCKED` 失败；错误信息只含请求方法，不含 URL。
-- 自定义动作（`custom`）在 `src/actions/` 中用 `defineAction` 注册，运行时只拿到当前 `page`、定位辅助函数和已校验的 `args`；
-  与内置动作一样受域名锁、步骤超时、审计约束。规格见 rail-spec.md 3.1。
+- `custom` 是保留字段：当前没有注册任何自定义动作，使用它的 rail 在静态检查 R15 处被拒绝（rail-spec.md 3.1）。
 
 **断言**
 - 一个步骤的全部期望共用一个截止时间（动作开始 + 步骤超时）。
@@ -723,24 +722,33 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 
 `running` 能被安全地恢复为 `failed_none`，前提是 4.3 的 CAS：租约丢失的进程即使醒来，也无法再把记录改为 `committing`，因此不会在"已被判定为无副作用"之后再去执行提交动作。
 
-## 7. 代码目录（规划）
+## 7. 代码目录
 
 ```
 PageRail/
   src/
-    spec/        meta-schema.json  load.ts  check.ts  compile.ts  template.ts  normalize.ts
-    gateway/     gateway.ts  params.ts  ratelimit.ts  idempotency.ts  approvals.ts  queue.ts  audit.ts
-    executor/    executor.ts  context.ts  domain-lock.ts  locator.ts  steps.ts  expect.ts  extract.ts
-    actions/     define.ts  index.ts（自定义动作注册表）  tinymce-set-text.ts …
-    store/       db.ts  migrations/  lease.ts
+    spec/        types.ts  meta-schema.ts  check.ts（R1–R22）  compile.ts  template.ts  normalize.ts
+                 idempotency.ts  duration.ts  regex.ts
+    gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批）  batch.ts  result.ts  audit.ts  ids.ts
+                 approval-window.ts（pagerail review 的审批窗口）
+    executor/    executor.ts  domain-lock.ts  locator.ts  expect.ts  extract.ts  uploads.ts
+    store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     mcp/         server.ts
-    cli/         index.ts  commands/*.ts
-    recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts  bundle.ts  draft.ts
-    types.ts     # CallResult / ErrorCode / CompiledRail …
-  rails/         wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
-  demo/wordpress/ docker-compose.yml  seed/  reset.sh
+    recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts（D1–D12）
+                 bundle.ts  draft.ts  trial.ts
+    cli/         index.ts  record-commands.ts
+    runtime.ts         # 组装 Store / Gateway / Executor
+    rails-admin.ts     # rail 目录的读写（预览、带版本校验的写入）
+    rail-confirm.ts    # 启用 rail 的确认窗口
+    browser-confirm.ts # 确认窗口共用的可信点击
+    auth-state.ts      # 登录态加密保存与读取
+    profiles.ts  sites.ts  proxy.ts  paths.ts  errors.ts  display.ts
+  rails/         sites.yaml  wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
+  demo/wordpress/ docker-compose.yml  seed.sh  reset.sh
+  skills/pagerail/   给 Agent 的使用说明
+  experiments/injection/   注入对比实验
   test/
-    unit/  integration/  fault/  experiment/  fixtures/
+    unit/  component/（含夹具站点 fixture-site.ts）  integration/
   docs/
 ```
 
@@ -764,12 +772,11 @@ PageRail/
 | 层次 | 内容 | 环境 |
 |---|---|---|
 | 单元 | 元 schema、静态检查规则、模板渲染、幂等键、碰撞判定、审批状态转换、租约恢复、规范化、副作用判定；录制器的定位器转换、基线草稿规则、接地检查 D1–D12 | 无浏览器 |
-| 组件 | Executor 对着**本地静态夹具页面**（`test/fixtures/*.html`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
+| 组件 | Executor 对着**本地静态夹具页面**（`test/component/fixture-site.ts`，由测试内起的 HTTP 服务提供）：定位、断言、域名锁（含重定向到白名单外）、提取 | Playwright |
 | 组件 | Recorder 对着同一夹具站点：录制 → 基线草稿 → 编译 → 用 Executor 换参数回放；Alt+点击不被录入、开着 Inspector 时步骤照常送到 PageRail、密码不入录制、地址栏导航 / 域名锁 / 对话框的提示；录制包 + 接地检查（合规的 rail 通过，越界的被拦下，改工作目录副本无效） | Playwright |
 | 集成 | 三条 WordPress rail 的端到端调用（经 MCP 客户端） | Docker WordPress |
 | 集成 | 在 WordPress 上录制"新建草稿"，草稿换标题回放，用 wp-cli 核对 | Docker WordPress |
-| 故障注入 | 页面改版、重复元素、跨域跳转、登录失效、重复调用、跨进程并发、进程崩溃、非法参数等异常场景，断言"停下且无副作用" | 夹具页 + Docker WordPress |
-| 实验 | 注入对比实验 | Docker WordPress + 真实 LLM |
+| 实验 | 注入对比实验（`experiments/injection/`）：同一组恶意页面交给 PageRail 与 workflow-use | 本机夹具站点 + 记录外发请求的"攻击者"端口 |
 
 **测试预言（oracle）独立于被测系统**：判断"文章到底有没有被创建/删除"时，不看 PageRail 的返回值，
 而是通过 `wp-cli`（`docker compose exec` 进 WordPress 容器）直接查询数据库，并排除 WordPress 自动生成的 `auto-draft` 记录。

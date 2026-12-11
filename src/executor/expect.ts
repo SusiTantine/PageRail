@@ -5,7 +5,7 @@ import { normalize } from '../spec/normalize.js';
 import { compileRailRegex } from '../spec/regex.js';
 import { render } from '../spec/template.js';
 import type { Expect, MatchMode, StatusSpec } from '../spec/types.js';
-import { describeLocator, toLocator } from './locator.js';
+import { describeLocator, toLocator } from '../browser/locator.js';
 
 const POLL_MS = 100;
 

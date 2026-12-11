@@ -10,15 +10,15 @@
  * `npx playwright codegen`. The Playwright version is pinned (package.json); test/component/recorder.test.ts
  * fails loudly if the recorder's output format changes.
  */
-import { type Browser, type BrowserContext, type FrameLocator, type Page, type Request, chromium } from 'playwright';
-import { installDomainLock } from '../executor/domain-lock.js';
+import type { Browser, BrowserContext, FrameLocator, Page, Request } from 'playwright';
+import { installDomainLock } from '../browser/domain-lock.js';
 import { isWriteMethod } from '../http.js';
-import { describeLocator, toLocator } from '../executor/locator.js';
+import { describeLocator, toLocator } from '../browser/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
 import { resolveStorageState } from '../auth-state.js';
-import { proxyLaunchOptions } from '../proxy.js';
+import { launchBrowser } from '../browser/launch.js';
 
 export type ActionKind = 'goto' | 'click' | 'dblclick' | 'hover' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'upload' | 'extract';
 export type PressKey = 'Enter' | 'Tab' | 'Escape';
@@ -325,12 +325,12 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   if (!base) throw new Error('allowedOrigins is empty');
   const startUrl = new URL(opts.start, base).href;
 
-  const browser: Browser = await chromium.launch({
+  const browser: Browser = await launchBrowser({
     headless: opts.headless ?? false,
+    purpose: 'site',
     // top-left: Playwright Inspector opens at the right of the screen (its position is fixed by Playwright)
     args: ['--window-position=0,0'],
     ...(opts.channel ? { channel: opts.channel } : {}),
-    ...proxyLaunchOptions(),
   });
   const context = (await browser.newContext({
     ...(opts.storageStatePath ? { storageState: await resolveStorageState(opts.storageStatePath, opts.allowedOrigins) } : {}),

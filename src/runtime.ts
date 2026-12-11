@@ -8,7 +8,7 @@ import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions } from './gateway/gateway.js';
 import { paths } from './paths.js';
 import { type AuthProfile, loadAllProfiles } from './profiles.js';
-import { proxyFromEnv } from './proxy.js';
+import { proxyFromEnv } from './browser/proxy.js';
 import { type CompiledRail, type RailCompileError, compileRailDir } from './spec/compile.js';
 import { openDb } from './store/db.js';
 import { Store } from './store/store.js';

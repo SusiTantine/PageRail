@@ -2,9 +2,9 @@
  * Manual login: open a headed browser on the profile's site and capture the session when the person closes it.
  * PageRail never types the password. Saving (filtered and encrypted) is auth-state.ts.
  */
-import { type BrowserContext, chromium } from 'playwright';
+import type { BrowserContext } from 'playwright';
 import type { AuthProfile } from './profiles.js';
-import { proxyLaunchOptions } from './proxy.js';
+import { launchBrowser } from './browser/launch.js';
 
 export type SessionState = Awaited<ReturnType<BrowserContext['storageState']>>;
 
@@ -17,7 +17,7 @@ export interface CaptureOptions {
 }
 
 export async function captureSession(profile: AuthProfile, opts: CaptureOptions): Promise<SessionState> {
-  const browser = await chromium.launch({ headless: false, ...(opts.channel ? { channel: opts.channel } : {}), ...proxyLaunchOptions() });
+  const browser = await launchBrowser({ headless: false, purpose: 'site', ...(opts.channel ? { channel: opts.channel } : {}) });
   try {
     const context = await browser.newContext({ ...(profile.locale ? { locale: profile.locale } : {}) });
     const page = await context.newPage();

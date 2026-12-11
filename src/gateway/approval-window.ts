@@ -12,10 +12,11 @@
  * clicks only. Approving re-reads the conflicts and waives exactly the ones shown; when they changed, that operation is shown again with a notice and the window waits for another
  * submit. The window is its own visible browser, whether or not rails run headless.
  */
-import { type Page, chromium } from 'playwright';
+import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from '../browser-confirm.js';
 import type { ApprovalRow } from '../store/db.js';
 import type { Store } from '../store/store.js';
+import { launchBrowser } from '../browser/launch.js';
 
 export interface ReviewOptions {
   channel?: string;
@@ -181,7 +182,7 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
   const involved = pending.map((a) => a.id);
   let outcome: ReviewResult['outcome'] = 'closed';
 
-  const browser = await chromium.launch({ headless: opts.headless ?? false, ...(opts.channel ? { channel: opts.channel } : {}) });
+  const browser = await launchBrowser({ headless: opts.headless ?? false, purpose: 'local', ...(opts.channel ? { channel: opts.channel } : {}) });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
     opts.onPage?.(page);

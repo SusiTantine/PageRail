@@ -4,7 +4,7 @@
  * Pure assembly; the window is rail-confirm.ts and the write is rails-admin.ts.
  */
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { describeLocator } from '../executor/locator.js';
+import { describeLocator } from '../browser/locator.js';
 import { isWriteMethod } from '../http.js';
 import type { RailReview, RailReviewStep } from '../rail-confirm.js';
 import { formatDiagnostic } from '../spec/compile.js';

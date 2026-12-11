@@ -353,7 +353,7 @@ interface ExecResult {
 - 实测确认第 2 层不改变正常行为：POST 表单的请求体、302 跳转、`Set-Cookie`、后续请求携带的 cookie 都与不拦截时一致，每个请求只发出一次。
 - 第 2 层只用于导航请求：`route.fetch` 会把响应完整读入内存，不适合流式响应和大文件。
 - 第 2 层的请求由 PageRail 进程发出，不跟随系统代理（浏览器自己的请求会跟随）。需要代理时用环境变量 `PAGERAIL_PROXY`（可选 `PAGERAIL_PROXY_BYPASS`）配置，
-  由 `src/proxy.ts` 在启动浏览器时传入，浏览器与第 2 层就都经过同一个代理；本机地址始终不走代理。录制、执行与试跑、`login` 都使用它。
+  由 `src/browser/proxy.ts` 在启动浏览器时传入，浏览器与第 2 层就都经过同一个代理；本机地址始终不走代理。录制、执行与试跑、`login` 都使用它。
 - 主框架被第一层拦截 → `DOMAIN_BLOCKED`；子资源（外部字体、头像等）被拦截只记录、不失败。
 - `context.routeWebSocket` 关闭非白名单的 WebSocket（只作用于调用之后新建的连接，因此在打开页面前注册）。
 - 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭、记录。
@@ -731,7 +731,8 @@ PageRail/
                  idempotency.ts  duration.ts  regex.ts
     gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批）  batch.ts  result.ts  audit.ts  ids.ts
                  approval-window.ts（pagerail review 的审批窗口）
-    executor/    executor.ts  domain-lock.ts  locator.ts  expect.ts  extract.ts  uploads.ts
+    browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
+    executor/    executor.ts  expect.ts  extract.ts  uploads.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     mcp/         server.ts
     recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts（D1–D12）
@@ -742,7 +743,8 @@ PageRail/
     rail-confirm.ts    # 启用 rail 的确认窗口
     browser-confirm.ts # 确认窗口共用的可信点击
     auth-state.ts      # 登录态加密保存与读取
-    profiles.ts  sites.ts  proxy.ts  paths.ts  errors.ts  display.ts
+    login.ts           # 手动登录时打开浏览器、抓取登录态
+    profiles.ts  sites.ts  paths.ts  errors.ts  display.ts
   rails/         sites.yaml  wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
   demo/wordpress/ docker-compose.yml  seed.sh  reset.sh
   skills/pagerail/   给 Agent 的使用说明

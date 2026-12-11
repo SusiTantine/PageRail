@@ -2,7 +2,7 @@
  * Proxy for every browser PageRail starts to reach websites (recording, rail runs and trials, login).
  *
  * The browser itself follows the system proxy, but the domain lock fetches navigations from PageRail's own
- * process (executor/domain-lock.ts), which does not: behind a proxy those requests fail unless the proxy is
+ * process (browser/domain-lock.ts), which does not: behind a proxy those requests fail unless the proxy is
  * given here, and then both go through it.
  *
  *   PAGERAIL_PROXY         proxy server, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891

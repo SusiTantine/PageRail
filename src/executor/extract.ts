@@ -4,7 +4,7 @@ import { RailError } from '../errors.js';
 import { normalize, truncateGraphemes } from '../spec/normalize.js';
 import { compileRailRegex } from '../spec/regex.js';
 import type { Extractor, ScalarExtractor } from '../spec/types.js';
-import { describeLocator, toLocator } from './locator.js';
+import { describeLocator, toLocator } from '../browser/locator.js';
 
 export interface ExtractContext {
   page: Page;

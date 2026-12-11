@@ -10,10 +10,11 @@
  * against the current version, for each step the recorded action it stands for and the write requests that
  * action sent, and the warnings. The agent's own notes (NOTES.md) are not shown here.
  */
-import { type Page, chromium } from 'playwright';
+import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
 import { escapeUnsafe } from './display.js';
 import type { CompiledRail } from './spec/compile.js';
+import { launchBrowser } from './browser/launch.js';
 
 export interface RailReviewStep {
   /** e.g. "3. click [commit]". */
@@ -187,7 +188,7 @@ export async function confirmRail(review: RailReview, opts: RailConfirmOptions =
     skeleton: review.skeleton === undefined ? null : lineDiff(review.skeleton.built, review.skeleton.agent).map((x) => [x.op, escapeUnsafe(x.line)]),
   };
 
-  const browser = await chromium.launch({ headless: opts.headless ?? false, ...(opts.channel ? { channel: opts.channel } : {}) });
+  const browser = await launchBrowser({ headless: opts.headless ?? false, purpose: 'local', ...(opts.channel ? { channel: opts.channel } : {}) });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
     opts.onPage?.(page);

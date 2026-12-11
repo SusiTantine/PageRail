@@ -18,8 +18,9 @@ import { NOT_CONFIRMED_TEXT, confirmRail } from '../rail-confirm.js';
 import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
 import { findSite, loadSites } from '../sites.js';
 import { createRuntime, openStore } from '../runtime.js';
-import { type CompiledRail, compileRailDir, formatDiagnostic } from '../spec/compile.js';
+import { compileRailDir, formatDiagnostic } from '../spec/compile.js';
 import { SNAKE_CASE } from '../spec/template.js';
+import { collect, coerceParams } from './args.js';
 import { registerRecordCommands } from './record-commands.js';
 
 const program = new Command();
@@ -42,27 +43,6 @@ program
   });
 
 // ---------------------------------------------------------------- run
-const collect = (v: string, prev: string[]) => [...prev, v];
-
-function coerceParams(rail: CompiledRail | undefined, pairs: string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const pair of pairs) {
-    const i = pair.indexOf('=');
-    if (i <= 0) throw new Error(`--param 须为 key=value 形式：${pair}`);
-    const key = pair.slice(0, i);
-    const raw = pair.slice(i + 1);
-    const type = rail?.doc.params.properties[key]?.type;
-    if (type === 'integer' || type === 'number') {
-      const n = Number(raw);
-      if (raw.trim() === '' || !Number.isFinite(n)) throw new Error(`参数 ${key} 应为数字`);
-      out[key] = n;
-    } else if (type === 'boolean') {
-      if (raw !== 'true' && raw !== 'false') throw new Error(`参数 ${key} 应为 true 或 false`);
-      out[key] = raw === 'true';
-    } else out[key] = raw; // strings, _approval_id, and unknown keys (validation reports those)
-  }
-  return out;
-}
 
 interface BrowserOpts {
   rails: string;
@@ -93,7 +73,7 @@ browserOptions(
         process.exitCode = 2;
         return;
       }
-      const params = coerceParams(rt.rails.find((r) => r.doc.name === name), opts.param);
+      const params = coerceParams(rt.rails.find((r) => r.doc.name === name)?.doc.params.properties ?? {}, opts.param);
       const result = await rt.gateway.call({ rail: name, params, origin: 'cli' });
       console.log(JSON.stringify(result, null, 2));
       process.exitCode = result.ok ? 0 : 1;

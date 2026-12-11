@@ -7,7 +7,7 @@
  *   try     → a trial run in a visible browser, after the person clicks "开始试跑" there
  *   accept  → the rail goes to rails/ once the person clicks 启用 in a window (started in a terminal or by the agent)
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
@@ -34,8 +34,7 @@ import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, type Rail
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../sites.js';
-
-const collect = (v: string, prev: string[]) => [...prev, v];
+import { coerceParams, collect } from './args.js';
 
 /** How the author's agent should invoke the CLI: from source (tsx) or the installed binary. */
 const cliPrefix = () => (import.meta.url.endsWith('.ts') ? 'npx tsx src/cli/index.ts' : 'pagerail');
@@ -51,27 +50,6 @@ async function readParagraph(question: string): Promise<string> {
   }
   rl.close();
   return lines.join('\n');
-}
-
-/** `key=value` pairs → typed parameters (same rules as `pagerail run`). */
-function coerce(props: Record<string, ParamSchema>, pairs: string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const pair of pairs) {
-    const i = pair.indexOf('=');
-    if (i <= 0) throw new Error(`参数须为 key=value 形式：${pair}`);
-    const key = pair.slice(0, i);
-    const raw = pair.slice(i + 1);
-    const type = props[key]?.type;
-    if (type === 'integer' || type === 'number') {
-      const n = Number(raw);
-      if (raw.trim() === '' || !Number.isFinite(n)) throw new Error(`参数 ${key} 应为数字`);
-      out[key] = n;
-    } else if (type === 'boolean') {
-      if (raw !== 'true' && raw !== 'false') throw new Error(`参数 ${key} 应为 true 或 false`);
-      out[key] = raw === 'true';
-    } else out[key] = raw;
-  }
-  return out;
 }
 
 const displayValue = (p: ParamSchema | undefined, v: unknown) => (p?.['x-sensitive'] ? '（敏感参数，不显示）' : displayJson(v));
@@ -264,7 +242,7 @@ export function registerRecordCommands(program: Command): void {
           params = tf.params;
           dataSource = tf.source;
         } else if (opts.param.length) {
-          params = coerce(props, opts.param);
+          params = coerceParams(props, opts.param);
         } else {
           const tf = loadTrialFile(join(opts.drafts, name));
           if (tf) {
@@ -287,7 +265,7 @@ export function registerRecordCommands(program: Command): void {
               const raw = await rl.question(`  ${k}（${hint}）${p.description ? ` ${p.description}` : ''}：`);
               if (raw === '' && !required.has(k)) break;
               try {
-                Object.assign(params, coerce(props, [`${k}=${raw}`]));
+                Object.assign(params, coerceParams(props, [`${k}=${raw}`]));
                 break;
               } catch (e) {
                 console.log(`    ${(e as Error).message}`);

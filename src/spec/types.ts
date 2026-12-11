@@ -1,6 +1,10 @@
 /** Shapes of a rail document after it passed the meta-schema (rail-spec.md). */
 
-export type Risk = 'read' | 'write' | 'destructive';
+/** Risk levels, lowest first. */
+export const RISKS = ['read', 'write', 'destructive'] as const;
+export type Risk = (typeof RISKS)[number];
+export const riskRank = (r: Risk): number => RISKS.indexOf(r);
+export const maxRisk = (a: Risk, b: Risk): Risk => (riskRank(b) > riskRank(a) ? b : a);
 
 export interface Locator {
   role?: string;

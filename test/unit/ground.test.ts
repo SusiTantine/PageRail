@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type DraftMeta, checkGrounding, riskFloor, riskOfAction, unify } from '../../src/recorder/ground.js';
+import { type DraftMeta, checkGrounding, recordingFloor, riskFloor, riskOfAction, unify } from '../../src/recorder/ground.js';
 import type { RecordedAction, Recording } from '../../src/recorder/record.js';
 import { compileRailObject } from '../../src/spec/compile.js';
 import type { Locator } from '../../src/spec/types.js';
@@ -125,6 +125,16 @@ describe('checkGrounding', () => {
     const f = riskFloor([{ a: get(`${O}/wp-admin/post.php?post=5&action=trash&_wpnonce=abc`), i: 3 }]);
     expect(f.risk).toBe('destructive');
     expect(f.reasons[0]).toContain('第 4 个录制操作');
+  });
+
+  it('recordingFloor adds the marks and the risk set at recording, and only raises', () => {
+    const rec = recording(); // Save Draft sends a POST: write
+    expect(recordingFloor(rec).risk).toBe('write');
+    expect(recordingFloor({ ...rec, marks: [{ risk: 'destructive', afterStep: 2 }] }).risk).toBe('destructive');
+    const set = recordingFloor(rec, 'destructive');
+    expect(set.risk).toBe('destructive');
+    expect(set.reasons[0]).toBe('destructive：录制时指定');
+    expect(recordingFloor(rec, 'read').risk).toBe('write'); // a lower setting never lowers the floor
   });
 
   it('D2: steps that were never recorded are rejected; assert and wait_for are free', () => {

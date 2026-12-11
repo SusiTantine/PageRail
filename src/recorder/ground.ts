@@ -18,7 +18,7 @@ import { type CompiledRail, DEFAULT_IDEMPOTENCY_WINDOW_MS } from '../spec/compil
 import { normalize } from '../spec/normalize.js';
 import { compileRailRegex } from '../spec/regex.js';
 import { render, templateValue } from '../spec/template.js';
-import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf } from '../spec/types.js';
+import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf, maxRisk, riskRank } from '../spec/types.js';
 import { isWriteMethod } from '../http.js';
 import { MUTATION_WINDOW_MS, buildRail, isMutating } from './build.js';
 import type { RecordedAction, Recording } from './record.js';
@@ -40,7 +40,6 @@ export interface GroundingResult {
   samples: Record<string, unknown>;
 }
 
-const RISK_RANK: Record<Risk, number> = { read: 0, write: 1, destructive: 2 };
 const TEMPLATE = /\{\{([a-z][a-z0-9_]*)\}\}/g;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 type Samples = Record<string, unknown>;
@@ -148,7 +147,7 @@ export interface RiskEvidence {
 export function riskOfAction(a: RecordedAction): RiskEvidence | undefined {
   let best: RiskEvidence | undefined;
   const raise = (risk: Risk, reason: string) => {
-    if (!best || RISK_RANK[risk] > RISK_RANK[best.risk]) best = { risk, reason };
+    if (!best || riskRank(risk) > riskRank(best.risk)) best = { risk, reason };
   };
   if (a.kind === 'upload') raise('write', '上传了文件');
   for (const r of a.responses) {
@@ -177,10 +176,27 @@ export function riskFloor(actions: Array<{ a: RecordedAction; i: number }>): { r
   for (const { a, i } of actions) {
     const e = riskOfAction(a);
     if (!e) continue;
-    if (RISK_RANK[e.risk] > RISK_RANK[risk]) risk = e.risk;
+    if (riskRank(e.risk) > riskRank(risk)) risk = e.risk;
     reasons.push(`${e.risk}：第 ${i + 1} 个录制操作${e.reason}`);
   }
   return { risk, reasons };
+}
+
+/**
+ * The floor for a whole recording: what its actions sent, the person's marks (Alt+Shift+W / D) and, when given,
+ * the risk set when recording. Only ever raises.
+ */
+export function recordingFloor(recording: Recording, setAtRecording?: Risk): { risk: Risk; reasons: string[] } {
+  const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
+  for (const m of recording.marks ?? []) {
+    floor.risk = maxRisk(floor.risk, m.risk);
+    floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
+  }
+  if (setAtRecording && riskRank(setAtRecording) > riskRank(floor.risk)) {
+    floor.risk = setAtRecording;
+    floor.reasons.unshift(`${setAtRecording}：录制时指定`);
+  }
+  return floor;
 }
 
 /** Try to explain `step` with recorded action `a`; returns extended samples or a reason. */
@@ -311,7 +327,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
     err('D1', '/allowed_origins', `allowed_origins 由录制时的命令行决定，必须是 ${JSON.stringify(meta.allowed_origins)}`);
   }
   if ((doc.auth_profile ?? null) !== (meta.auth_profile ?? null)) err('D1', '/auth_profile', `auth_profile 必须是 ${meta.auth_profile ?? '（不设置）'}`);
-  if (RISK_RANK[doc.risk] < RISK_RANK[meta.risk]) err('D1', '/risk', `risk 只能保持或调高，不能低于录制时指定的 ${meta.risk}`);
+  if (riskRank(doc.risk) < riskRank(meta.risk)) err('D1', '/risk', `risk 只能保持或调高，不能低于录制时指定的 ${meta.risk}`);
 
   // ---- D2–D5 steps ↔ recorded actions, in order
   const base = meta.allowed_origins[0] as string;
@@ -349,7 +365,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
       used.add(i);
       cursor = j + 1;
       samples = checkDialog(step, a, path, samples, params, err, warn);
-      if (RISK_RANK[doc.risk] > 0 && isMutating(a) && !step.commit) {
+      if (riskRank(doc.risk) > 0 && isMutating(a) && !step.commit) {
         err('D5', `${path}/commit`, `对应的录制操作（第 ${i + 1} 个）发出过写请求，这一步必须标 commit: true`);
       }
       return;
@@ -395,12 +411,12 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
 
   // ---- D11 risk floor: what the recorded actions the rail uses actually sent
   const floor = riskFloor(recorded.filter(({ i }) => used.has(i)));
-  if (RISK_RANK[doc.risk] < RISK_RANK[floor.risk]) {
+  if (riskRank(doc.risk) < riskRank(floor.risk)) {
     err('D11', '/risk', `录制显示这些步骤至少是 ${floor.risk}，risk 不能更低（${floor.reasons.filter((r) => r.startsWith(floor.risk)).join('；')}）`);
   }
 
   // ---- D12 the recorder's evidence and duplicate protection are the floor: may be tightened, not loosened
-  if (RISK_RANK[doc.risk] > 0) checkFloorKept(rail, rec, meta, samples, err);
+  if (riskRank(doc.risk) > 0) checkFloorKept(rail, rec, meta, samples, err);
 
   return { diagnostics, mapping, samples };
 }

@@ -4,6 +4,7 @@
  */
 import type { ApprovalReason, ApprovalRow, CallRow, CallState, Db } from './db.js';
 import { IN_FLIGHT } from './db.js';
+import type { Risk } from '../spec/types.js';
 
 export interface StoreOptions {
   /** Lease validity; holders renew well before it expires. */
@@ -22,7 +23,7 @@ export const DEFAULT_STORE_OPTIONS: StoreOptions = { leaseMs: 15_000, pendingTtl
 export interface EnqueueArgs {
   callId: string;
   rail: string;
-  risk: 'read' | 'write' | 'destructive';
+  risk: Risk;
   keyHash: string | null;
   windowMs: number;
   paramsHash: string;

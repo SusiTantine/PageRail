@@ -16,12 +16,11 @@ import { profileStatePath } from '../auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
-import { buildRail } from '../recorder/build.js';
+import { buildRail, isMutating } from '../recorder/build.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
 import { isWriteMethod } from '../http.js';
-import { isMutating } from '../recorder/build.js';
-import { type DraftMeta, riskFloor } from '../recorder/ground.js';
+import { type DraftMeta, recordingFloor } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
 import {
@@ -29,17 +28,15 @@ import {
 } from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { describeLocator } from '../executor/locator.js';
-import { type ParamSchema, actionOf } from '../spec/types.js';
+import { type ParamSchema, RISKS, actionOf, riskRank } from '../spec/types.js';
 import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, type RailReviewStep, confirmRail } from '../rail-confirm.js';
 import { putRail } from '../rails-admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../sites.js';
 
-const RISKS = ['read', 'write', 'destructive'] as const;
 const collect = (v: string, prev: string[]) => [...prev, v];
 
 /** How the author's agent should invoke the CLI: from source (tsx) or the installed binary. */
-const RISK_ORDER = ['read', 'write', 'destructive'] as const;
 const cliPrefix = () => (import.meta.url.endsWith('.ts') ? 'npx tsx src/cli/index.ts' : 'pagerail');
 
 async function readParagraph(question: string): Promise<string> {
@@ -163,12 +160,8 @@ export function registerRecordCommands(program: Command): void {
       const recording = await session.stop();
 
       // the system's floor: what the recorded actions sent decides the lowest risk (only ever raised)
-      const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
-      for (const m of recording.marks ?? []) {
-        if (RISK_ORDER.indexOf(m.risk) > RISK_ORDER.indexOf(floor.risk)) floor.risk = m.risk;
-        floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
-      }
-      if (RISK_ORDER.indexOf(floor.risk) > RISK_ORDER.indexOf(meta.risk)) {
+      const floor = recordingFloor(recording);
+      if (riskRank(floor.risk) > riskRank(meta.risk)) {
         console.log(`\n录制中看到的请求说明这个操作至少是 ${floor.risk}，risk 已从 ${meta.risk} 调高为 ${floor.risk}：`);
         for (const r of floor.reasons) console.log(`  - ${r}`);
         meta.risk = floor.risk;
@@ -447,15 +440,7 @@ export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptI
   const previous = existsSync(out) ? readFileSync(out, 'utf8') : undefined;
   // the facts PageRail itself holds: the risk floor, and the skeleton it builds from the authoritative recording
   const { meta, recording } = c.record;
-  const floor = riskFloor(recording.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.kind !== 'extract'));
-  for (const m of recording.marks ?? []) {
-    if (RISK_ORDER.indexOf(m.risk) > RISK_ORDER.indexOf(floor.risk)) floor.risk = m.risk;
-    floor.reasons.push(`${m.risk}：你在录制时标注（${m.afterStep ? `第 ${m.afterStep} 步之后` : '开始时'}）`);
-  }
-  if (RISK_ORDER.indexOf(meta.risk) > RISK_ORDER.indexOf(floor.risk)) {
-    floor.risk = meta.risk;
-    floor.reasons.unshift(`${meta.risk}：录制时指定`);
-  }
+  const floor = recordingFloor(recording, meta.risk);
   let skeleton: { built: string; agent: string } | undefined;
   if (!opts.baseline) {
     try {

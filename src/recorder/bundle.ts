@@ -15,7 +15,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { paths } from '../paths.js';
+import { paths } from '../local/paths.js';
 import { isMutating } from './build.js';
 import type { DraftMeta } from './ground.js';
 import type { Recording } from './record.js';

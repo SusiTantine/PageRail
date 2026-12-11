@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Executor } from '../../src/executor/executor.js';
-import type { AuthProfile } from '../../src/profiles.js';
+import type { AuthProfile } from '../../src/local/profiles.js';
 import { buildRail } from '../../src/recorder/build.js';
 import { checkGrounding } from '../../src/recorder/ground.js';
 import { startRecording } from '../../src/recorder/record.js';

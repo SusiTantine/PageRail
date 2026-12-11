@@ -17,7 +17,7 @@ import { describeLocator, toLocator } from '../browser/locator.js';
 import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
-import { resolveStorageState } from '../auth-state.js';
+import { resolveStorageState } from '../local/auth-state.js';
 import { launchBrowser } from '../browser/launch.js';
 
 export type ActionKind = 'goto' | 'click' | 'dblclick' | 'hover' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'upload' | 'extract';

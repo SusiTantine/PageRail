@@ -6,10 +6,10 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Browser, type BrowserContext, type Dialog, type Frame, type Page, errors } from 'playwright';
-import { resolveStorageState } from '../auth-state.js';
+import { resolveStorageState } from '../local/auth-state.js';
 import { type ErrorCode, RailError } from '../errors.js';
-import { paths } from '../paths.js';
-import type { AuthProfile } from '../profiles.js';
+import { paths } from '../local/paths.js';
+import type { AuthProfile } from '../local/profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { parseDuration } from '../spec/duration.js';
 import { compileRailRegex } from '../spec/regex.js';
@@ -20,7 +20,7 @@ import { type DomainLock, installDomainLock } from '../browser/domain-lock.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
 import { describeLocator, toLocator } from '../browser/locator.js';
-import { resolveUploadFile } from './uploads.js';
+import { resolveUploadFile } from '../local/uploads.js';
 import { launchBrowser } from '../browser/launch.js';
 
 export interface ExecutorOptions {

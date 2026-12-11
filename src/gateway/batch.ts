@@ -4,7 +4,7 @@
  * checks all items up front, paces itself on rate limits, and stops where carrying on would be unsafe.
  */
 import type { ErrorCode } from '../errors.js';
-import { checkUploads } from '../executor/uploads.js';
+import { checkUploads } from '../local/uploads.js';
 import { BATCH_MAX_ITEMS, type CompiledRail } from '../spec/compile.js';
 import { newCallId, normalizeApprovalId } from './ids.js';
 import type { BatchResult, CallResult } from './result.js';

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_UPLOAD_MAX_MB, formatLimit, resolveUploadFile, uploadLimit } from '../../src/executor/uploads.js';
+import { DEFAULT_UPLOAD_MAX_MB, formatLimit, resolveUploadFile, uploadLimit } from '../../src/local/uploads.js';
 
 describe('resolveUploadFile', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pagerail-up-unit-'));

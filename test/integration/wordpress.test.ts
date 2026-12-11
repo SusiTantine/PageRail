@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type ExecResult, Executor } from '../../src/executor/executor.js';
-import type { AuthProfile } from '../../src/profiles.js';
+import type { AuthProfile } from '../../src/local/profiles.js';
 import { type CompiledRail, compileRailDir } from '../../src/spec/compile.js';
 import { demoRailsDir } from '../demo-rails.js';
 

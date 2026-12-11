@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Page } from 'playwright';
 import { type ExecControl, type ExecResult, type ExecSession, Executor } from '../../src/executor/executor.js';
-import type { AuthProfile } from '../../src/profiles.js';
+import type { AuthProfile } from '../../src/local/profiles.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { type FixtureSite, startFixtureSite } from './fixture-site.js';
 

@@ -329,7 +329,7 @@ interface ExecResult {
   注意：`locale` 只影响浏览器语言，WordPress 后台语言由站点 / 用户设置决定，演示环境在初始化数据中固定为英文。
 
 **登录态（auth profile）**
-- `pagerail login wp_admin`：打开**有头**浏览器，用户手动登录，关闭后保存登录态到 `~/.pagerail/profiles/wp_admin.state.enc`（`src/auth-state.ts`）：
+- `pagerail login wp_admin`：打开**有头**浏览器，用户手动登录，关闭后保存登录态到 `~/.pagerail/profiles/wp_admin.state.enc`（`src/local/auth-state.ts`）：
   - 只保留 profile `origin` 能收到的 cookie（按 RFC 6265 的域名匹配）和该 origin 的 localStorage；
   - AES-256-GCM 加密，密钥随机生成，保存在系统凭据存储里（`@napi-rs/keyring`，服务名 `pagerail`）；没有凭据存储的环境用 `PAGERAIL_STATE_KEY`（32 字节 base64）；
   - 先写临时文件再改名，权限 0600，Windows 上用 ACL 只授权当前用户；
@@ -733,7 +733,7 @@ PageRail/
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
                  browser-confirm.ts（共用的可信点击判定）
     browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
-    executor/    executor.ts  expect.ts  extract.ts  uploads.ts
+    executor/    executor.ts  expect.ts  extract.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     mcp/         server.ts
     recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts（D1–D12）
@@ -741,9 +741,9 @@ PageRail/
     cli/         index.ts  record-commands.ts
     runtime.ts         # 组装 Store / Gateway / Executor
     rails-admin.ts     # rail 目录的读写（预览、带版本校验的写入）
-    auth-state.ts      # 登录态加密保存与读取
-    login.ts           # 手动登录时打开浏览器、抓取登录态
-    profiles.ts  sites.ts  paths.ts  errors.ts  display.ts
+    local/       本机状态：paths.ts（~/.pagerail 下各文件的位置）  profiles.ts  auth-state.ts（登录态加密保存与读取）
+                 login.ts（手动登录时打开浏览器、抓取登录态）  uploads.ts（上传目录）
+    sites.ts  errors.ts  display.ts
   rails/         sites.yaml  wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
   demo/wordpress/ docker-compose.yml  seed.sh  reset.sh
   skills/pagerail/   给 Agent 的使用说明

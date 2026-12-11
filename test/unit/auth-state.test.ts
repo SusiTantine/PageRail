@@ -1,4 +1,4 @@
-/** Saved login state: encrypted, only the site's cookies, never written in plaintext (src/auth-state.ts). */
+/** Saved login state: encrypted, only the site's cookies, never written in plaintext (src/local/auth-state.ts). */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type StorageState, decryptState, domainMatches, encryptState, filterState, profileStatePath, resolveStorageState, saveProfileState,
-} from '../../src/auth-state.js';
-import { paths } from '../../src/paths.js';
+} from '../../src/local/auth-state.js';
+import { paths } from '../../src/local/paths.js';
 
 const cookie = (name: string, domain: string) => ({
   name, value: `secret-${name}`, domain, path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' as const,

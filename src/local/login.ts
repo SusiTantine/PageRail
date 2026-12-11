@@ -4,7 +4,7 @@
  */
 import type { BrowserContext } from 'playwright';
 import type { AuthProfile } from './profiles.js';
-import { launchBrowser } from './browser/launch.js';
+import { launchBrowser } from '../browser/launch.js';
 
 export type SessionState = Awaited<ReturnType<BrowserContext['storageState']>>;
 

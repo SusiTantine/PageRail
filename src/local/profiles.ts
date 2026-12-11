@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { paths } from './paths.js';
-import { SNAKE_CASE, snakeFileName } from './spec/template.js';
+import { SNAKE_CASE, snakeFileName } from '../spec/template.js';
 
 export interface AuthProfile {
   name: string;

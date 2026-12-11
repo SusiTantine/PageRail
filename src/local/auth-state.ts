@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { paths } from './paths.js';
-import { snakeFileName } from './spec/template.js';
+import { snakeFileName } from '../spec/template.js';
 
 export interface StorageState {
   cookies: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' }>;

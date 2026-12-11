@@ -12,7 +12,7 @@ import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/typ
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { createMcpServer } from '../../src/mcp/server.js';
-import { paths } from '../../src/paths.js';
+import { paths } from '../../src/local/paths.js';
 import { putRail, removeRail } from '../../src/rails-admin.js';
 import { type Runtime, createRuntime, openStore } from '../../src/runtime.js';
 import type { Store } from '../../src/store/store.js';

@@ -6,7 +6,7 @@
  */
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { paths } from '../paths.js';
+import { paths } from './paths.js';
 import { render } from '../spec/template.js';
 import { type Step, actionOf } from '../spec/types.js';
 

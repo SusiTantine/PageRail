@@ -2,8 +2,8 @@ import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { paths } from '../../src/paths.js';
-import { createProfile, loadProfile } from '../../src/profiles.js';
+import { paths } from '../../src/local/paths.js';
+import { createProfile, loadProfile } from '../../src/local/profiles.js';
 
 describe('createProfile', () => {
   const prev = process.env.PAGERAIL_HOME;

@@ -6,8 +6,8 @@
 import { existsSync } from 'node:fs';
 import type { ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
-import { checkUploads } from '../executor/uploads.js';
-import type { AuthProfile } from '../profiles.js';
+import { checkUploads } from '../local/uploads.js';
+import type { AuthProfile } from '../local/profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
 import { isDotSegment, pathRefs } from '../spec/template.js';

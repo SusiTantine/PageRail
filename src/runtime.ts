@@ -2,12 +2,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { type FSWatcher, mkdirSync, readFileSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
-import { profileStatePath } from './auth-state.js';
+import { profileStatePath } from './local/auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions } from './gateway/gateway.js';
-import { paths } from './paths.js';
-import { type AuthProfile, loadAllProfiles } from './profiles.js';
+import { paths } from './local/paths.js';
+import { type AuthProfile, loadAllProfiles } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
 import { type CompiledRail, type RailCompileError, compileRailDir } from './spec/compile.js';
 import { openDb } from './store/db.js';

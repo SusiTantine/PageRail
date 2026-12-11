@@ -16,7 +16,7 @@ import { parseDuration } from '../spec/duration.js';
 import { compileRailRegex } from '../spec/regex.js';
 import { render } from '../spec/template.js';
 import { normalize } from '../spec/normalize.js';
-import { type DialogSpec, type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf } from '../spec/types.js';
+import { type DialogSpec, type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf, assertNever } from '../spec/types.js';
 import { type DomainLock, installDomainLock } from './domain-lock.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
@@ -429,6 +429,8 @@ async function runStep(rt: StepRuntime, step: Step, allowedOrigins: readonly str
       }
       case 'custom':
         throw new RailError('INTERNAL', `${rt.label}: custom actions are not available in this build`, rt.stepIndex);
+      default:
+        assertNever(action, 'step action');
     }
   } catch (e) {
     if (e instanceof RailError) throw e;

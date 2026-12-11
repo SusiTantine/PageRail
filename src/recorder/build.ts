@@ -5,7 +5,7 @@
  * (whole file) or `stepNotes` (per step), which to-yaml.ts writes as YAML comments.
  */
 import { isWriteMethod } from '../http.js';
-import type { DialogSpec, Expect, Extractor, Locator, ParamSchema, RailDoc, Risk, Step } from '../spec/types.js';
+import { type DialogSpec, type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type Risk, type Step, assertNever } from '../spec/types.js';
 import type { ObservedResponse, RecordedAction, Recording, StatusSeen } from './record.js';
 
 export interface BuildOptions {
@@ -223,8 +223,10 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
         step = { fill: loc, value: `{{${name}}}` };
         break;
       }
+      case 'extract':
+        throw new Error('unexpected action extract'); // output fields are not steps
       default:
-        throw new Error(`unexpected action ${a.kind}`);
+        assertNever(a.kind, 'recorded action');
     }
     const [first, ...more] = a.dialogs;
     if (first?.action) {

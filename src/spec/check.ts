@@ -4,8 +4,8 @@
 import { checkRegex, captureGroupCount } from './regex.js';
 import { PARAM_REF, SNAKE_CASE, pathRefs, scanTemplate } from './template.js';
 import {
-  type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type ScalarExtractor, type Step,
-  ADDED_STEP_ACTIONS, MAX_ADDED_STEPS, NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf,
+  type ActionKey, type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type ScalarExtractor, type Step,
+  ADDED_STEP_ACTIONS, MAX_ADDED_STEPS, NON_ACTION_KEYS, STRONG_EVIDENCE_KEYS, actionOf, assertNever,
 } from './types.js';
 
 export type Level = 'error' | 'warning';
@@ -146,7 +146,7 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
     }
   });
 
-  function collectStep(step: Step, action: string, path: string) {
+  function collectStep(step: Step, action: ActionKey, path: string) {
     const s = step as unknown as Record<string, unknown>;
     switch (action) {
       case 'goto': {
@@ -186,8 +186,17 @@ export function checkRail(doc: RailDoc, opts: CheckOptions = {}): Diagnostic[] {
       case 'go_back':
       case 'reload':
         break;
-      default: // locator actions: check, uncheck, click, dblclick, hover, clear, press
+      case 'check':
+      case 'uncheck':
+      case 'click':
+      case 'dblclick':
+      case 'hover':
+      case 'clear':
+      case 'press':
         locator(s[action] as Locator, `${path}/${action}`);
+        break;
+      default:
+        assertNever(action, 'step action');
     }
     str(`${path}/description`, 'none', step.description);
   }

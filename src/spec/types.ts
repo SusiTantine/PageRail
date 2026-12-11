@@ -105,6 +105,11 @@ export const ACTION_KEYS = [
 ] as const;
 export type ActionKey = (typeof ACTION_KEYS)[number];
 
+/** Compile-time exhaustiveness for switches over a union (step kinds, recorded action kinds). */
+export function assertNever(x: never, what = 'value'): never {
+  throw new Error(`unexpected ${what}: ${String(x)}`);
+}
+
 /** Steps without a browser action: `response` expectations are not allowed on them (R14). */
 export const NON_ACTION_KEYS: readonly ActionKey[] = ['assert', 'wait_for'];
 

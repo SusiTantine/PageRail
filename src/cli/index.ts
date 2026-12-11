@@ -1,19 +1,16 @@
 #!/usr/bin/env node
 /** PageRail CLI (architecture.md 4.5). */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Command } from 'commander';
-import { chromium } from 'playwright';
-import { stringify } from 'yaml';
 import { displayJson } from '../display.js';
 import { reviewApprovals } from '../gateway/approval-window.js';
 import { normalizeApprovalId } from '../gateway/ids.js';
 import { createMcpServer } from '../mcp/server.js';
 import { saveProfileState } from '../auth-state.js';
 import { paths } from '../paths.js';
-import { proxyLaunchOptions } from '../proxy.js';
-import { type AuthProfile, loadAllProfiles, loadProfile } from '../profiles.js';
+import { type AuthProfile, createProfile, loadAllProfiles, loadProfile } from '../profiles.js';
+import { captureSession } from '../login.js';
 import { NOT_CONFIRMED_TEXT, confirmRail } from '../rail-confirm.js';
 import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails-admin.js';
 import { findSite, loadSites } from '../sites.js';
@@ -329,39 +326,18 @@ program
   .description('log in manually in a browser window and save the session (PageRail never types your password)')
   .action(async (name: string, opts: { origin?: string; loginUrlPattern?: string; start: string; channel?: string }) => {
     if (!SNAKE_CASE.test(name)) throw new Error('profile 名须为 snake_case');
-    const configPath = paths.profileConfig(name);
     let profile: AuthProfile;
-    if (existsSync(configPath)) profile = loadProfile(name);
+    if (existsSync(paths.profileConfig(name))) profile = loadProfile(name);
     else {
       if (!opts.origin) throw new Error(`profile "${name}" 不存在，请用 --origin 指定站点`);
-      const origin = new URL(opts.origin).origin;
-      mkdirSync(dirname(configPath), { recursive: true });
-      const cfg: Record<string, string> = { origin, locale: 'en-US' };
-      if (opts.loginUrlPattern) cfg.login_url_pattern = opts.loginUrlPattern;
-      writeFileSync(configPath, stringify(cfg));
-      profile = loadProfile(name);
-      console.log(`已创建 ${configPath}`);
+      profile = createProfile(name, opts.origin, opts.loginUrlPattern);
+      console.log(`已创建 ${paths.profileConfig(name)}`);
     }
-
-    const browser = await chromium.launch({ headless: false, ...(opts.channel ? { channel: opts.channel } : {}), ...proxyLaunchOptions() });
-    const context = await browser.newContext({ ...(profile.locale ? { locale: profile.locale } : {}) });
-    const page = await context.newPage();
-    await page.goto(new URL(opts.start, profile.origin).href);
-    console.log('请在打开的浏览器窗口中手动登录；登录完成后关闭该窗口，登录态会自动保存。');
-
-    // Snapshot the session periodically: closing the last window may tear the context down.
-    let last: Awaited<ReturnType<typeof context.storageState>> | undefined;
-    const timer = setInterval(() => {
-      context.storageState().then((s) => (last = s), () => {});
-    }, 1000);
-    await new Promise<void>((res) => {
-      page.once('close', () => res());
-      browser.once('disconnected', () => res());
+    const finalState = await captureSession(profile, {
+      start: opts.start,
+      ...(opts.channel ? { channel: opts.channel } : {}),
+      onReady: () => console.log('请在打开的浏览器窗口中手动登录；登录完成后关闭该窗口，登录态会自动保存。'),
     });
-    clearInterval(timer);
-    const finalState = await context.storageState().catch(() => last);
-    await browser.close().catch(() => {});
-    if (!finalState) throw new Error('未能读取登录态');
 
     // only this site's cookies, encrypted with a key kept in the system credential store (auth-state.ts)
     const saved = await saveProfileState(name, finalState, profile.origin);

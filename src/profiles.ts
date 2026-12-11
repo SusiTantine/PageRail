@@ -1,9 +1,9 @@
 /** Auth profiles: ~/.pagerail/profiles/<name>.yaml (rail-spec.md 9). */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse } from 'yaml';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { parse, stringify } from 'yaml';
 import { paths } from './paths.js';
-import { snakeFileName } from './spec/template.js';
+import { SNAKE_CASE, snakeFileName } from './spec/template.js';
 
 export interface AuthProfile {
   name: string;
@@ -40,4 +40,16 @@ export function loadAllProfiles(dir = paths.profilesDir()): Map<string, AuthProf
     if (m?.[1]) out.set(m[1], parseProfile(m[1], readFileSync(join(dir, f), 'utf8')));
   }
   return out;
+}
+
+/** Write a new profile config (`pagerail login --origin`). The origin is reduced to scheme://host:port. */
+export function createProfile(name: string, origin: string, loginUrlPattern?: string): AuthProfile {
+  if (!SNAKE_CASE.test(name)) throw new Error('profile 名须为 snake_case');
+  const configPath = paths.profileConfig(name);
+  const cfg: Record<string, string> = { origin: new URL(origin).origin, locale: 'en-US' };
+  if (loginUrlPattern) cfg.login_url_pattern = loginUrlPattern;
+  const profile = parseProfile(name, stringify(cfg)); // validate before writing
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, stringify(cfg));
+  return profile;
 }

@@ -23,6 +23,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:unit": "vitest run test/unit",
     "test:wp": "vitest run test/integration --no-file-parallelism",
     "wp:seed": "bash demo/wordpress/seed.sh",
     "wp:reset": "bash demo/wordpress/reset.sh",

@@ -251,6 +251,7 @@ pagerail deny K7Q2M9XD      # 拒绝
 ### 测试
 
 ```bash
+npm run test:unit  # 只跑单元测试（不启动浏览器）
 npm test            # 单元测试 + Executor / 录制器组件测试（本地夹具站点，无需 Docker）
 npm run test:wp     # 对 Docker WordPress 的端到端测试（含录制→回放），用 wp-cli 直接查库判定结果
 ```

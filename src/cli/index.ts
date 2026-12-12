@@ -13,7 +13,8 @@ import { type AuthProfile, createProfile, loadAllProfiles, loadProfile } from '.
 import { captureSession } from '../local/login.js';
 import { NOT_CONFIRMED_TEXT, confirmRail } from '../confirm/rail-confirm.js';
 import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails/admin.js';
-import { findSite, loadSites } from '../rails/sites.js';
+import { findSite } from '../spec/site.js';
+import { loadSites } from '../rails/sites.js';
 import { createRuntime, openStore } from '../runtime.js';
 import { compileRailDir, formatDiagnostic } from '../spec/compile.js';
 import { SNAKE_CASE } from '../spec/template.js';

@@ -13,7 +13,7 @@ import { stringify } from 'yaml';
 import { createMcpServer } from '../../src/mcp/server.js';
 import { putSite, removeSite } from '../../src/rails/admin.js';
 import { createRuntime, openStore } from '../../src/runtime.js';
-import { findSite, parseSites, siteLabel } from '../../src/rails/sites.js';
+import { findSite, parseSites, siteLabel } from '../../src/spec/site.js';
 import { RailCompileError, compileRailDir, compileRailObject } from '../../src/spec/compile.js';
 import type { Store } from '../../src/store/store.js';
 

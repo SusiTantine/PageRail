@@ -10,7 +10,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@model
 import type { ValidateFunction } from 'ajv';
 import type { Gateway } from '../gateway/gateway.js';
 import { type BatchResult, type CallResult, envelopeSchema, toolOutputSchema } from '../gateway/result.js';
-import { siteLabel } from '../rails/sites.js';
+import { siteLabel } from '../spec/site.js';
 import { type CompiledRail, runtimeAjv } from '../spec/compile.js';
 
 const version = (createRequire(import.meta.url)('../../package.json') as { version: string }).version;

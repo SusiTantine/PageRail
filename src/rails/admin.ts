@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { paths } from '../local/paths.js';
 import { loadAllProfiles } from '../local/profiles.js';
-import { type Site, SITES_FILE, SiteTableError, checkSite, editSitesSource, loadSites, sitesFile, writeSitesSource } from './sites.js';
+import { type Site, SiteTableError, checkSite } from '../spec/site.js';
+import { SITES_FILE, editSitesSource, loadSites, sitesFile, writeSitesSource } from './sites.js';
 import { type CompiledRail, RailCompileError, compileRailDir, compileRailSource, formatDiagnostic } from '../spec/compile.js';
 import type { Store } from '../store/store.js';
 

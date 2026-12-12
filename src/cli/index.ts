@@ -16,7 +16,8 @@ import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails/
 import { findSite } from '../spec/site.js';
 import { loadSites } from '../rails/sites.js';
 import { createRuntime, openStore } from '../runtime.js';
-import { compileRailDir, formatDiagnostic } from '../spec/compile.js';
+import { formatDiagnostic } from '../spec/compile.js';
+import { compileRailDir } from '../rails/load.js';
 import { SNAKE_CASE } from '../spec/template.js';
 import { collect, coerceParams } from './args.js';
 import { registerRecordCommands } from './record-commands.js';

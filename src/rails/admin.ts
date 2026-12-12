@@ -13,7 +13,8 @@ import { paths } from '../local/paths.js';
 import { loadAllProfiles } from '../local/profiles.js';
 import { type Site, SiteTableError, checkSite } from '../spec/site.js';
 import { SITES_FILE, editSitesSource, loadSites, sitesFile, writeSitesSource } from './sites.js';
-import { type CompiledRail, RailCompileError, compileRailDir, compileRailSource, formatDiagnostic } from '../spec/compile.js';
+import { type CompiledRail, RailCompileError, compileRailSource, formatDiagnostic } from '../spec/compile.js';
+import { compileRailDir } from './load.js';
 import type { Store } from '../store/store.js';
 
 export type PutResult =

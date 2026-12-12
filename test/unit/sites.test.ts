@@ -14,7 +14,8 @@ import { createMcpServer } from '../../src/mcp/server.js';
 import { putSite, removeSite } from '../../src/rails/admin.js';
 import { createRuntime, openStore } from '../../src/runtime.js';
 import { findSite, parseSites, siteLabel } from '../../src/spec/site.js';
-import { RailCompileError, compileRailDir, compileRailObject } from '../../src/spec/compile.js';
+import { RailCompileError, compileRailObject } from '../../src/spec/compile.js';
+import { compileRailDir } from '../../src/rails/load.js';
 import type { Store } from '../../src/store/store.js';
 
 const SITES = parseSites([

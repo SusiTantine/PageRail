@@ -9,7 +9,8 @@ import { Gateway, type GatewayOptions } from './gateway/gateway.js';
 import { paths } from './local/paths.js';
 import { type AuthProfile, loadAllProfiles } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
-import { type CompiledRail, type RailCompileError, compileRailDir } from './spec/compile.js';
+import { type CompiledRail, type RailCompileError } from './spec/compile.js';
+import { compileRailDir } from './rails/load.js';
 import { openDb } from './store/db.js';
 import { Store } from './store/store.js';
 

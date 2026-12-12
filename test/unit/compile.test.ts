@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compileRailDir, compileRailObject } from '../../src/spec/compile.js';
+import { compileRailObject } from '../../src/spec/compile.js';
+import { compileRailDir } from '../../src/rails/load.js';
 import { demoRailsDir } from '../demo-rails.js';
 
 const rail = () =>

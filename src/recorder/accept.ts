@@ -1,7 +1,7 @@
 /**
  * What the person sees before a draft becomes a rail (`pagerail draft accept`): the steps next to what the
  * recording shows for each, the risk floor, and the skeleton PageRail builds from the recording itself.
- * Pure assembly; the window is rail-confirm.ts and the write is rails-admin.ts.
+ * Pure assembly; the window is rail-confirm.ts and the write is rails/admin.ts.
  */
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { describeLocator } from '../browser/locator.js';

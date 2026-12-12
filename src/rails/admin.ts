@@ -9,11 +9,11 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { paths } from './local/paths.js';
-import { loadAllProfiles } from './local/profiles.js';
+import { paths } from '../local/paths.js';
+import { loadAllProfiles } from '../local/profiles.js';
 import { type Site, SITES_FILE, SiteTableError, checkSite, editSitesSource, loadSites, sitesFile, writeSitesSource } from './sites.js';
-import { type CompiledRail, RailCompileError, compileRailDir, compileRailSource, formatDiagnostic } from './spec/compile.js';
-import type { Store } from './store/store.js';
+import { type CompiledRail, RailCompileError, compileRailDir, compileRailSource, formatDiagnostic } from '../spec/compile.js';
+import type { Store } from '../store/store.js';
 
 export type PutResult =
   | { status: 'added' | 'replaced' | 'unchanged'; rail: string; file: string; risk: string; warnings: string[]; backup?: string; expired_approvals: number }

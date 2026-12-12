@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Diagnostic } from '../spec/check.js';
-import type { Site } from '../sites.js';
+import type { Site } from '../rails/sites.js';
 import { type CompiledRail, RailCompileError, compileRailSource } from '../spec/compile.js';
 import { type DraftRecord, draftRailFile, loadDraftRecord } from './bundle.js';
 import { type GroundingResult, checkGrounding } from './ground.js';

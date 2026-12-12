@@ -448,7 +448,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail site put <code> --title … --url …` | 登记站点，或修改名称、地址：用新表检查引用它的 rail，全部通过才写入；旧表备份，地址变化时这些 rail 的审批作废 |
 | `pagerail site rm <code>` | 删除没有 rail 引用的站点 |
 
-`rail put` / `rm`、`site put` / `rm` 与 `draft accept` 共用同一套写入逻辑（`src/rails-admin.ts`）。作者的 Agent 在对话中得到作者明确许可后可以运行它们（`skills/pagerail/SKILL.md`）；
+`rail put` / `rm`、`site put` / `rm` 与 `draft accept` 共用同一套写入逻辑（`src/rails/admin.ts`）。作者的 Agent 在对话中得到作者明确许可后可以运行它们（`skills/pagerail/SKILL.md`）；
 新增或修改 rail（`rail put`、`draft accept`）还要作者在确认窗口（`src/confirm/rail-confirm.ts`）里点击"启用"：窗口只认真实点击，写入时如果文件已不是作者看到的版本则不写。
 删除 rail、增删改站点不弹窗：删除只会减少 Agent 能做的事；站点地址变化时，引用它的 rail 必须仍能通过检查（地址须在 `allowed_origins` 中），不能借此放宽域名锁。
 运行中的 MCP 服务通过热重载（4.4）自动生效。
@@ -740,10 +740,10 @@ PageRail/
                  bundle.ts  draft.ts  trial.ts
     cli/         index.ts  record-commands.ts
     runtime.ts         # 组装 Store / Gateway / Executor
-    rails-admin.ts     # rail 目录的读写（预览、带版本校验的写入）
     local/       本机状态：paths.ts（~/.pagerail 下各文件的位置）  profiles.ts  auth-state.ts（登录态加密保存与读取）
                  login.ts（手动登录时打开浏览器、抓取登录态）  uploads.ts（上传目录）
-    sites.ts  errors.ts  display.ts
+    rails/       rail 目录的读写：admin.ts（预览、带版本校验的写入）  sites.ts（sites.yaml）
+    http.ts  errors.ts  display.ts
   rails/         sites.yaml  wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
   demo/wordpress/ docker-compose.yml  seed.sh  reset.sh
   skills/pagerail/   给 Agent 的使用说明

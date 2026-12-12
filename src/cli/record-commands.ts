@@ -29,9 +29,9 @@ import { formatDiagnostic } from '../spec/compile.js';
 import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
 import { type ParamSchema, RISKS, riskRank } from '../spec/types.js';
 import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, confirmRail } from '../confirm/rail-confirm.js';
-import { putRail } from '../rails-admin.js';
+import { putRail } from '../rails/admin.js';
 import { openStore } from '../runtime.js';
-import { loadSites } from '../sites.js';
+import { loadSites } from '../rails/sites.js';
 import { coerceParams, collect } from './args.js';
 
 /** How the author's agent should invoke the CLI: from source (tsx) or the installed binary. */

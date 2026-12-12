@@ -9,7 +9,7 @@ import { type ActionInfo, type CheckOptions, type Diagnostic, checkRail } from '
 import { parseDuration } from './duration.js';
 import { railMetaSchema } from './meta-schema.js';
 import { invisibleCharPattern } from './normalize.js';
-import { type Site, SiteTableError, loadSites } from '../sites.js';
+import { type Site, SiteTableError, loadSites } from '../rails/sites.js';
 import type { Extractor, ParamSchema, RailDoc, ScalarExtractor } from './types.js';
 
 export const DEFAULT_STEP_TIMEOUT_MS = 10_000;

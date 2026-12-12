@@ -1,5 +1,5 @@
 /**
- * The site table (src/sites.ts): parsing, the R20 checks, `pagerail site put / rm`, hot reload when a site
+ * The site table (src/rails/sites.ts): parsing, the R20 checks, `pagerail site put / rm`, hot reload when a site
  * moves, and what the MCP server shows (a short label per tool, the full table once in the instructions).
  */
 import { execFileSync } from 'node:child_process';
@@ -11,9 +11,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { createMcpServer } from '../../src/mcp/server.js';
-import { putSite, removeSite } from '../../src/rails-admin.js';
+import { putSite, removeSite } from '../../src/rails/admin.js';
 import { createRuntime, openStore } from '../../src/runtime.js';
-import { findSite, parseSites, siteLabel } from '../../src/sites.js';
+import { findSite, parseSites, siteLabel } from '../../src/rails/sites.js';
 import { RailCompileError, compileRailDir, compileRailObject } from '../../src/spec/compile.js';
 import type { Store } from '../../src/store/store.js';
 

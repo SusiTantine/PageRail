@@ -1,5 +1,5 @@
 /**
- * Rails that change while PageRail runs: `pagerail rail put` / `rm` (src/rails-admin.ts), the runtime's
+ * Rails that change while PageRail runs: `pagerail rail put` / `rm` (src/rails/admin.ts), the runtime's
  * reload and directory watch (src/runtime.ts), and the MCP tool list following it (tools/list_changed).
  */
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { createMcpServer } from '../../src/mcp/server.js';
 import { paths } from '../../src/local/paths.js';
-import { putRail, removeRail } from '../../src/rails-admin.js';
+import { putRail, removeRail } from '../../src/rails/admin.js';
 import { type Runtime, createRuntime, openStore } from '../../src/runtime.js';
 import type { Store } from '../../src/store/store.js';
 

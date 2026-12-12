@@ -36,7 +36,6 @@ export interface CallRow {
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'used' | 'expired';
-export type ApprovalReason = 'collision' | 'destructive';
 
 export interface ApprovalRow {
   id: string;

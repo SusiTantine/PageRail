@@ -1,6 +1,5 @@
 /** The call envelope returned by every call (architecture.md 5). */
-import type { ErrorCode } from '../errors.js';
-import type { ApprovalReason } from '../store/db.js';
+import { APPROVAL_REASONS, type ApprovalReason, type ErrorCode } from '../errors.js';
 
 export type CallStatus = 'SUCCEEDED' | 'PENDING_APPROVAL' | 'REJECTED' | 'FAILED';
 export type SideEffect = 'none' | 'unknown' | 'committed';
@@ -54,7 +53,7 @@ export function envelopeSchema(dataSchema: Record<string, unknown>): Record<stri
         required: ['id', 'reasons', 'expires_at'],
         properties: {
           id: { type: 'string' },
-          reasons: { type: 'array', items: { enum: ['collision', 'destructive'] } },
+          reasons: { type: 'array', items: { enum: [...APPROVAL_REASONS] } },
           expires_at: { type: 'string' },
           conflict: {
             type: 'object',

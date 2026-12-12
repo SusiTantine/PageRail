@@ -4,14 +4,14 @@
  * → Executor (with CAS before the first commit step) → final CAS → audit.
  */
 import { existsSync } from 'node:fs';
-import type { ErrorCode } from '../errors.js';
+import type { ApprovalReason, ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
 import { checkUploads } from '../local/uploads.js';
 import type { AuthProfile } from '../local/profiles.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
 import { isDotSegment, pathRefs } from '../spec/template.js';
-import type { ApprovalReason, ApprovalRow, CallRow, CallState } from '../store/db.js';
+import type { ApprovalRow, CallRow, CallState } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { type AuditLog, redact } from './audit.js';
 import { canonicalJson, newApprovalId, newCallId, normalizeApprovalId, sha256 } from './ids.js';

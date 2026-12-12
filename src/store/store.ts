@@ -2,7 +2,8 @@
  * State operations used by the Gateway and the approval CLI (architecture.md 4.2, 6).
  * All methods are synchronous; methods that decide and write run in one IMMEDIATE transaction.
  */
-import type { ApprovalReason, ApprovalRow, CallRow, CallState, Db } from './db.js';
+import type { ApprovalReason } from '../errors.js';
+import type { ApprovalRow, CallRow, CallState, Db } from './db.js';
 import { IN_FLIGHT } from './db.js';
 import type { Risk } from '../spec/types.js';
 

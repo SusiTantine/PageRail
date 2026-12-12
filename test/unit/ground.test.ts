@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type DraftMeta, checkGrounding, recordingFloor, riskFloor, riskOfAction, unify } from '../../src/recorder/ground.js';
-import type { RecordedAction, Recording } from '../../src/recorder/record.js';
+import type { RecordedAction, Recording } from '../../src/recorder/types.js';
 import { compileRailObject } from '../../src/spec/compile.js';
 import type { Locator } from '../../src/spec/types.js';
 

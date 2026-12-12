@@ -6,7 +6,7 @@
  */
 import { isWriteMethod } from '../http.js';
 import { type DialogSpec, type Expect, type Extractor, type Locator, type ParamSchema, type RailDoc, type Risk, type Step, assertNever } from '../spec/types.js';
-import type { ObservedResponse, RecordedAction, Recording, StatusSeen } from './record.js';
+import type { ObservedResponse, RecordedAction, Recording, StatusSeen } from './types.js';
 
 export interface BuildOptions {
   name: string;

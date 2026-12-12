@@ -22,7 +22,7 @@ import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
 import { isMutating } from './build.js';
 import type { GroundingResult } from './ground.js';
-import type { Recording } from './record.js';
+import type { Recording } from './types.js';
 
 export const TRIAL_FILE = 'trial.json';
 

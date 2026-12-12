@@ -21,7 +21,7 @@ import { PARAM_REF, render, soleRef, templateValue } from '../spec/template.js';
 import { type Locator, LOCATOR_PRIMARY_KEYS, type ParamSchema, type Risk, type Step, actionOf, maxRisk, riskRank } from '../spec/types.js';
 import { isWriteMethod } from '../http.js';
 import { MUTATION_WINDOW_MS, buildRail, isMutating } from './build.js';
-import type { RecordedAction, Recording } from './record.js';
+import type { RecordedAction, Recording } from './types.js';
 
 export interface DraftMeta {
   name: string;

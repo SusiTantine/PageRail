@@ -13,8 +13,9 @@
 import type { Browser, BrowserContext, FrameLocator, Page, Request } from 'playwright';
 import { installDomainLock } from '../browser/domain-lock.js';
 import { isWriteMethod } from '../http.js';
-import { describeLocator, toLocator } from '../browser/locator.js';
-import { type DialogType, LOCATOR_PRIMARY_KEYS, type Locator } from '../spec/types.js';
+import { toLocator } from '../browser/locator.js';
+import type { DialogType, Locator } from '../spec/types.js';
+import { type Candidate, PW_ACTION_HANDLING, type PwAction, attachEvidence, describeAction, parseEvent, parsePwAction } from './events.js';
 import { RECORDER_BINDING, RECORDER_SCRIPT } from './inject.js';
 import type { ActionKind, LocatorPick, ObservedResponse, PressKey, RecordedAction, RecordedDialog, Recording, RiskMark, StatusSeen } from './types.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from './pw-locator.js';
@@ -47,68 +48,6 @@ export interface RecordingSession {
 
 // ------------------------------------------------------------------ page events (inject.ts)
 
-const EVENT_KINDS = new Set(['extract', 'status', 'gesture', 'password', 'mark']);
-
-interface Candidate {
-  loc: Locator;
-  unique: boolean;
-}
-
-interface PageEvent {
-  t: string;
-  seq: number;
-  cands: Candidate[];
-  hint?: string;
-  text?: string;
-}
-
-const str = (v: unknown, max = 500): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
-
-/** The page could send anything through the binding: keep only well-formed locators. */
-function parseLocator(v: unknown, depth = 0): Locator | undefined {
-  if (!v || typeof v !== 'object' || depth > 1) return undefined;
-  const o = v as Record<string, unknown>;
-  const loc: Locator = {};
-  let primary = 0;
-  for (const k of LOCATOR_PRIMARY_KEYS) {
-    const s = str(o[k], 300);
-    if (s !== undefined && s !== '') {
-      loc[k] = s;
-      primary++;
-    }
-  }
-  if (primary !== 1) return undefined;
-  if (o.name !== undefined) {
-    const n = str(o.name, 300);
-    if (n === undefined || loc.role === undefined) return undefined;
-    loc.name = n;
-  }
-  if (o.within !== undefined) {
-    const w = parseLocator(o.within, depth + 1);
-    if (!w) return undefined;
-    loc.within = w;
-  }
-  // `{{` would be read as a template; rails cannot contain it literally (rail-spec.md 7)
-  return JSON.stringify(loc).includes('{{') ? undefined : loc;
-}
-
-export function parseEvent(raw: unknown): PageEvent | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const o = raw as Record<string, unknown>;
-  if (typeof o.t !== 'string' || !EVENT_KINDS.has(o.t) || !Number.isSafeInteger(o.seq) || !Array.isArray(o.cands)) return undefined;
-  const cands: Candidate[] = [];
-  for (const c of o.cands.slice(0, 40)) {
-    const loc = parseLocator((c as { loc?: unknown } | null)?.loc);
-    if (loc) cands.push({ loc, unique: (c as { unique?: unknown }).unique === true });
-  }
-  const ev: PageEvent = { t: o.t, seq: o.seq as number, cands };
-  const hint = str(o.hint);
-  if (hint !== undefined) ev.hint = hint;
-  const text = str(o.text, 500);
-  if (text !== undefined) ev.text = text;
-  return ev;
-}
-
 /** First PageRail candidate that Playwright resolves to exactly the registered element. */
 async function pickRegistered(page: Page, seq: number, cands: Candidate[]): Promise<LocatorPick | undefined> {
   for (const c of cands) {
@@ -132,60 +71,11 @@ async function pickRegistered(page: Page, seq: number, cands: Candidate[]): Prom
 // ------------------------------------------------------------------ Playwright recorder actions
 
 /** One entry of Playwright's recorder in its "jsonl" language. */
-interface PwAction {
-  name: string;
-  selector?: string;
-  locator?: unknown;
-  text?: string;
-  options?: unknown[];
-  key?: string;
-  modifiers?: number;
-  clickCount?: number;
-  url?: string;
-  button?: string;
-  files?: string[];
-  framePath?: unknown[];
-  pageGuid?: string;
-}
-
-/**
- * How every action Playwright's recorder can report is handled. Kept complete on purpose:
- * test/unit/playwright-coverage.test.ts compares it with the installed Playwright.
- */
-export const PW_ACTION_HANDLING: Record<string, { handling: 'step' | 'ignored' | 'skipped'; why?: string }> = {
-  navigate: { handling: 'step' },
-  click: { handling: 'step' },
-  hover: { handling: 'step' },
-  fill: { handling: 'step' },
-  press: { handling: 'step' },
-  select: { handling: 'step' },
-  check: { handling: 'step' },
-  uncheck: { handling: 'step' },
-  setInputFiles: { handling: 'step' },
-  openPage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
-  closePage: { handling: 'ignored', why: 'rail 只在一个页面里执行' },
-  assertText: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
-  assertValue: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
-  assertChecked: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
-  assertVisible: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
-  assertSnapshot: { handling: 'skipped', why: 'Playwright 的断言工具不生成步骤；怎样算成功请写在讲解里，由 Agent 写成 evidence' },
-};
-
 const baseName = (f: string) => f.replace(/^.*[\\/]/, '');
 
 const ALT = 1;
 const AUTO_GOTO_QUIET_MS = 1500;
 const PRESS_KEYS = new Set(['Enter', 'Tab', 'Escape']);
-
-export function parsePwAction(code: unknown): PwAction | undefined {
-  if (typeof code !== 'string') return undefined;
-  try {
-    const o = JSON.parse(code) as PwAction;
-    return o && typeof o === 'object' && typeof o.name === 'string' ? o : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 interface RecorderSink {
   actionAdded?(page: Page, data: unknown, code: string): void;
@@ -196,34 +86,6 @@ type RecorderContext = BrowserContext & {
   /** Without a sink, the one already set is kept. */
   _enableRecorder?(params: Record<string, unknown>, sink?: RecorderSink): Promise<void>;
 };
-
-export function describeAction(a: RecordedAction): string {
-  const loc = a.pick ? ` ${describeLocator(a.pick.locator)}${a.pick.verified ? '' : a.pick.unique ? ' (未复核)' : ' (不唯一)'}` : '';
-  switch (a.kind) {
-    case 'goto':
-      return `goto ${a.url}${a.auto ? '（非点击触发的导航）' : ''}`;
-    case 'fill':
-      return `fill${loc} ${a.sensitive ? '（密码类输入，值不录制）' : `（${[...(a.value ?? '')].length} 个字符）`}`;
-    case 'select':
-      return `select${loc} "${a.option}"`;
-    case 'press':
-      return `press${loc} ${a.key}`;
-    case 'extract':
-      return `输出字段${loc}`;
-    default:
-      return `${a.kind}${loc}`;
-  }
-}
-
-/** Assign evidence to the step that was the latest when it happened. */
-function attribute<T extends { at: number }>(actions: RecordedAction[], items: T[], put: (a: RecordedAction, item: T) => void): void {
-  const steps = actions.filter((a) => a.kind !== 'extract');
-  for (const item of items) {
-    let owner: RecordedAction | undefined;
-    for (const a of steps) if (a.at <= item.at) owner = a;
-    if (owner) put(owner, item);
-  }
-}
 
 export async function startRecording(opts: RecordOptions): Promise<RecordingSession> {
   const log = opts.log ?? (() => {});
@@ -615,10 +477,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
         rec.blockedOrigins = [...lock.blockedOrigins];
         rec.violation = lock.violation;
         await browser.close().catch(() => {});
-        attribute(rec.actions, responses, (a, r) => a.responses.push(r));
-        attribute(rec.actions, navs, (a, n) => a.urls.push(n.url));
-        attribute(rec.actions, statuses, (a, s) => a.statuses.push({ pick: s.pick, text: s.text }));
-        attribute(rec.actions, dialogs, (a, { at: _at, ...d }) => a.dialogs.push(d));
+        attachEvidence(rec.actions, { responses, navs, statuses, dialogs });
         return rec;
       })();
       return stopped;

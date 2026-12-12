@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildRail, statusPhrase, toSnake, urlPattern } from '../../src/recorder/build.js';
-import { parseEvent, parsePwAction } from '../../src/recorder/record.js';
+import { parseEvent, parsePwAction } from '../../src/recorder/events.js';
 import type { RecordedAction, Recording } from '../../src/recorder/types.js';
 import { frameFromPath, fromPlaywrightLocator, tighten } from '../../src/recorder/pw-locator.js';
 import { toYaml } from '../../src/recorder/to-yaml.js';

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PW_LOCATOR_KINDS } from '../../src/recorder/pw-locator.js';
-import { PW_ACTION_HANDLING } from '../../src/recorder/record.js';
+import { PW_ACTION_HANDLING } from '../../src/recorder/events.js';
 
 const require = createRequire(import.meta.url);
 const bundle = readFileSync(join(dirname(require.resolve('playwright-core/package.json')), 'lib', 'coreBundle.js'), 'utf8');

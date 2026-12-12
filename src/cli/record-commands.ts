@@ -9,7 +9,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline/promises';
+import { type Interface, createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
 import { profileStatePath } from '../local/auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
@@ -57,6 +57,15 @@ function printDiagnostics(c: DraftCheck): void {
 }
 
 export function registerRecordCommands(program: Command): void {
+  registerRecord(program);
+  const draft = program.command('draft').description('check and accept rails written from a recording');
+  registerDraftCheck(draft);
+  registerDraftTry(draft);
+  registerDraftAccept(draft);
+}
+
+/** `pagerail record`: record in a headed browser, then write the authoring bundle for the author's agent. */
+function registerRecord(program: Command): void {
   program
     .command('record')
     .argument('<name>', 'rail name, e.g. wp_create_draft')
@@ -167,9 +176,10 @@ export function registerRecordCommands(program: Command): void {
       console.log(`  4. 启用：${cli} draft accept ${name}（你或 Agent 运行都会弹出窗口，你在窗口里点“启用”后才生效）`);
       console.log(`  （不用 Agent 时：${cli} draft accept ${name} --baseline 审阅录制器自己的草稿）`);
     });
+}
 
-  const draft = program.command('draft').description('check and accept rails written from a recording');
-
+/** `pagerail draft check`: every check, nothing written. */
+function registerDraftCheck(draft: Command): void {
   draft
     .command('check')
     .argument('<name>', 'rail name')
@@ -188,7 +198,31 @@ export function registerRecordCommands(program: Command): void {
       console.log(c.ok ? `通过（${warnings} 条 warning）。征得作者同意后用 draft accept ${name} 启用。` : `未通过：${errors} 条 error，${warnings} 条 warning。`);
       process.exitCode = c.ok ? 0 : 1;
     });
+}
 
+/** Ask for each parameter in the terminal until it parses; optional ones may be skipped. */
+async function askTrialParams(rl: Interface, props: Record<string, ParamSchema>, required: ReadonlySet<string>): Promise<Record<string, unknown>> {
+  console.log('请输入试跑数据（不要用录制时的数据，录制时已经执行过一次）：');
+  const params: Record<string, unknown> = {};
+  for (const [k, p] of Object.entries(props)) {
+    const hint = [p.type, required.has(k) ? '必填' : '可选，回车跳过', p.maxLength !== undefined ? `最多 ${p.maxLength} 字` : '', p.enum ? `可选值 ${p.enum.join(' / ')}` : '']
+      .filter(Boolean).join('，');
+    for (;;) {
+      const raw = await rl.question(`  ${k}（${hint}）${p.description ? ` ${p.description}` : ''}：`);
+      if (raw === '' && !required.has(k)) break;
+      try {
+        Object.assign(params, coerceParams(props, [`${k}=${raw}`]));
+        break;
+      } catch (e) {
+        console.log(`    ${(e as Error).message}`);
+      }
+    }
+  }
+  return params;
+}
+
+/** `pagerail draft try`: run the draft once, after the person confirms in a window. */
+function registerDraftTry(draft: Command): void {
   draft
     .command('try')
     .argument('<name>', 'rail name')
@@ -218,7 +252,6 @@ export function registerRecordCommands(program: Command): void {
       const rail = c.rail;
       const source = c.source;
       const props = rail.doc.params.properties;
-      const required = new Set(rail.doc.params.required ?? []);
       const startedBy: TrialStarter = tty ? 'terminal' : 'agent';
 
       // 1. trial data: command line > trial.json (one item of the author's business data) > ask.
@@ -253,24 +286,7 @@ export function registerRecordCommands(program: Command): void {
             }
           }
         }
-        if (!params && rl) {
-          console.log('请输入试跑数据（不要用录制时的数据，录制时已经执行过一次）：');
-          params = {};
-          for (const [k, p] of Object.entries(props)) {
-            const hint = [p.type, required.has(k) ? '必填' : '可选，回车跳过', p.maxLength !== undefined ? `最多 ${p.maxLength} 字` : '', p.enum ? `可选值 ${p.enum.join(' / ')}` : '']
-              .filter(Boolean).join('，');
-            for (;;) {
-              const raw = await rl.question(`  ${k}（${hint}）${p.description ? ` ${p.description}` : ''}：`);
-              if (raw === '' && !required.has(k)) break;
-              try {
-                Object.assign(params, coerceParams(props, [`${k}=${raw}`]));
-                break;
-              } catch (e) {
-                console.log(`    ${(e as Error).message}`);
-              }
-            }
-          }
-        }
+        if (!params && rl) params = await askTrialParams(rl, props, new Set(rail.doc.params.required ?? []));
 
         // 2. validate, and catch a repeat of what the recording already wrote
         const t = checkTrialParams(rail, params ?? {}, c.grounding.samples);
@@ -332,7 +348,10 @@ export function registerRecordCommands(program: Command): void {
         rl?.close();
       }
     });
+}
 
+/** `pagerail draft accept`: enable the draft as a rail once the person clicks 启用 (acceptDraft). */
+function registerDraftAccept(draft: Command): void {
   draft
     .command('accept')
     .argument('<name>', 'rail name')

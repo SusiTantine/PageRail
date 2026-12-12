@@ -67,6 +67,70 @@ export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const iso = (ms: number) => new Date(ms).toISOString();
 
+const APPROVAL_INVALID_TEXT = '审批不存在、未批准、已使用、已过期，或与本次参数不一致';
+
+/** The envelope of one call, and a shortcut for a failed one. */
+function envelope(callId: string, rail: string) {
+  const base = (status: CallStatus, side: SideEffect): CallResult => ({
+    ok: status === 'SUCCEEDED',
+    call_id: callId,
+    rail,
+    status,
+    side_effect: side,
+    data: null,
+    error: null,
+    approval: null,
+    trust: { data: 'untrusted_page_content' },
+  });
+  const fail = (status: CallStatus, code: ErrorCode, message: string, side: SideEffect = 'none', extra: Partial<NonNullable<CallResult['error']>> = {}) => {
+    const r = base(status, side);
+    r.error = { code, message, ...extra };
+    return r;
+  };
+  return { base, fail };
+}
+
+export type ParsedParams =
+  | { params: Record<string, unknown>; approvalId: string | null }
+  | { code: 'INVALID_PARAMS' | 'APPROVAL_INVALID'; message: string };
+
+/**
+ * The call's parameters, before anything is counted or queued: `_approval_id` split off, the schema applied
+ * (defaults filled), no "." / ".." in a URL path, uploads only from the upload directory.
+ */
+export function parseCallParams(rail: CompiledRail, input: unknown): ParsedParams {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : input;
+  let approvalId: string | null = null;
+  if (raw && typeof raw === 'object' && '_approval_id' in raw) {
+    const v = (raw as Record<string, unknown>)._approval_id;
+    delete (raw as Record<string, unknown>)._approval_id;
+    approvalId = typeof v === 'string' ? normalizeApprovalId(v) : null;
+    if (!approvalId) return { code: 'APPROVAL_INVALID', message: '_approval_id 格式不正确' };
+  }
+  if (!rail.validateParams(raw)) {
+    const where = (rail.validateParams.errors ?? []).map((e) => `${e.instancePath || '/'} ${e.keyword}`).join('; ');
+    return { code: 'INVALID_PARAMS', message: `参数不符合 schema：${where}` };
+  }
+  const params = raw as Record<string, unknown>;
+  // "." / ".." in a URL path would take the call to another page than the one recorded
+  const dot = rail.doc.steps.flatMap((s) => ('goto' in s && typeof s.goto === 'string' ? pathRefs(s.goto) : [])).find((n) => isDotSegment(params[n]));
+  if (dot) return { code: 'INVALID_PARAMS', message: `参数 ${dot} 不能是 "." 或 ".."：它在 URL 路径中，会改变访问的页面` };
+  const upload = checkUploads(rail.doc.steps, params);
+  if (upload) return { code: 'INVALID_PARAMS', message: `step ${upload.step}: 上传文件不可用（${upload.problem}）` };
+  return { params, approvalId };
+}
+
+/**
+ * How a finished run is recorded and reported (architecture.md 4.3): a read rail never has side effects; a write
+ * that failed after reaching its commit step may have changed the site.
+ */
+export function callOutcome(rail: CompiledRail, exec: Pick<ExecResult, 'ok' | 'committed'>): { state: CallState; side: SideEffect } {
+  const writeLike = rail.doc.risk !== 'read';
+  const state: CallState = exec.ok ? 'succeeded' : writeLike && exec.committed ? 'failed_unknown' : 'failed_none';
+  const side: SideEffect = !writeLike ? 'none' : exec.ok ? 'committed' : exec.committed ? 'unknown' : 'none';
+  return { state, side };
+}
+
 export class Gateway {
   readonly opts: GatewayOptions;
   private timers: NodeJS.Timeout[] = [];
@@ -136,69 +200,31 @@ export class Gateway {
     const t0 = this.opts.now();
     const callId = newCallId();
     const rail = this.rails.get(req.rail);
-    const base = (status: CallStatus, side: SideEffect): CallResult => ({
-      ok: status === 'SUCCEEDED',
-      call_id: callId,
-      rail: req.rail,
-      status,
-      side_effect: side,
-      data: null,
-      error: null,
-      approval: null,
-      trust: { data: 'untrusted_page_content' },
-    });
-    const fail = (status: CallStatus, code: ErrorCode, message: string, side: SideEffect = 'none', extra: Partial<NonNullable<CallResult['error']>> = {}) => {
-      const r = base(status, side);
-      r.error = { code, message, ...extra };
-      return r;
-    };
-
+    const { base, fail } = envelope(callId, req.rail);
     if (!rail) return fail('REJECTED', 'INVALID_PARAMS', `unknown rail "${req.rail}"`);
 
-    // ---- split off _approval_id, validate (fills defaults) ----
-    const raw = req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? { ...(req.params as Record<string, unknown>) } : req.params;
-    let approvalId: string | null = null;
-    if (raw && typeof raw === 'object' && '_approval_id' in raw) {
-      const v = (raw as Record<string, unknown>)._approval_id;
-      delete (raw as Record<string, unknown>)._approval_id;
-      approvalId = typeof v === 'string' ? normalizeApprovalId(v) : null;
-      if (!approvalId) {
-        return this.finishAudit(req, rail, null, null, fail('REJECTED', 'APPROVAL_INVALID', '_approval_id 格式不正确'), t0);
-      }
+    // ---- parameters: split off _approval_id, validate (fills defaults), path and upload checks ----
+    const parsed = parseCallParams(rail, req.params);
+    if ('code' in parsed) {
+      if (parsed.code === 'INVALID_PARAMS') this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
+      return this.finishAudit(req, rail, null, null, fail('REJECTED', parsed.code, parsed.message), t0);
     }
-    if (!rail.validateParams(raw)) {
-      this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
-      const where = (rail.validateParams.errors ?? []).map((e) => `${e.instancePath || '/'} ${e.keyword}`).join('; ');
-      return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `参数不符合 schema：${where}`), t0);
-    }
-    const params = raw as Record<string, unknown>;
-    // "." / ".." in a URL path would take the call to another page than the one recorded
-    const dot = rail.doc.steps.flatMap((s) => ('goto' in s && typeof s.goto === 'string' ? pathRefs(s.goto) : [])).find((n) => isDotSegment(params[n]));
-    if (dot) {
-      this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
-      return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `参数 ${dot} 不能是 "." 或 ".."：它在 URL 路径中，会改变访问的页面`), t0);
-    }
-    // uploads: only files from the upload directory, checked before anything is queued
-    const upload = checkUploads(rail.doc.steps, params);
-    if (upload) {
-      this.store.addRateEvent(rail.doc.name, t0, 'INVALID_PARAMS');
-      return this.finishAudit(req, rail, null, null, fail('REJECTED', 'INVALID_PARAMS', `step ${upload.step}: 上传文件不可用（${upload.problem}）`), t0);
-    }
+    const { params, approvalId } = parsed;
     const paramsHash = sha256(canonicalJson(params));
+    const done = (r: CallResult, approval: string | null = approvalId, exec?: ExecResult) =>
+      this.finishAudit(req, rail, params, paramsHash, r, t0, approval, exec);
 
     // ---- rate limit (RATE_LIMITED rejections themselves are not counted) ----
     const limited = this.rateLimited(rail, t0);
     if (limited !== null) {
       this.store.addRateEvent(rail.doc.name, t0, 'RATE_LIMITED');
-      return this.finishAudit(req, rail, params, paramsHash,
-        fail('REJECTED', 'RATE_LIMITED', '调用过于频繁，请稍后再试', 'none', { retry_after_s: limited }), t0);
+      return done(fail('REJECTED', 'RATE_LIMITED', '调用过于频繁，请稍后再试', 'none', { retry_after_s: limited }), null);
     }
     this.store.addRateEvent(rail.doc.name, t0, null);
 
     // ---- denial cooldown ----
     if (this.store.recentDenial(rail.doc.name, paramsHash, t0 - this.opts.denyCooldownMs)) {
-      return this.finishAudit(req, rail, params, paramsHash,
-        fail('REJECTED', 'APPROVAL_DENIED', '用户近期已拒绝过相同操作，不要重试，请告知用户'), t0);
+      return done(fail('REJECTED', 'APPROVAL_DENIED', '用户近期已拒绝过相同操作，不要重试，请告知用户'), null);
     }
 
     // ---- approval pre-check (read-only) ----
@@ -207,10 +233,9 @@ export class Gateway {
       const a = this.store.getApproval(approvalId);
       if (a && a.status === 'pending' && a.rail === rail.doc.name && a.params_hash === paramsHash && a.expires_at > t0) {
         const reasons = JSON.parse(a.reasons) as ApprovalReason[];
-        return this.finishAudit(req, rail, params, paramsHash, this.pendingResult(base('PENDING_APPROVAL', 'none'), a, reasons, null, true), t0, a.id);
+        return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), a, reasons, null, true), a.id);
       }
-      return this.finishAudit(req, rail, params, paramsHash,
-        fail('REJECTED', 'APPROVAL_INVALID', '审批不存在、未批准、已使用、已过期，或与本次参数不一致', 'none'), t0, approvalId);
+      return done(fail('REJECTED', 'APPROVAL_INVALID', APPROVAL_INVALID_TEXT));
     }
 
     // ---- login state must exist before we queue anything ----
@@ -218,8 +243,7 @@ export class Gateway {
     if (rail.doc.auth_profile) {
       auth = this.profiles(rail.doc.auth_profile);
       if (!auth || !existsSync(auth.statePath)) {
-        return this.finishAudit(req, rail, params, paramsHash,
-          fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请运行 pagerail login ${rail.doc.auth_profile}（会打开浏览器窗口，请用户在窗口中登录后关闭窗口），然后重试`), t0, approvalId);
+        return done(fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请运行 pagerail login ${rail.doc.auth_profile}（会打开浏览器窗口，请用户在窗口中登录后关闭窗口），然后重试`));
       }
     }
 
@@ -237,13 +261,8 @@ export class Gateway {
       queueMax: this.opts.queueMax,
       now: this.opts.now(),
     });
-    if (enq.kind === 'approval_invalid') {
-      return this.finishAudit(req, rail, params, paramsHash,
-        fail('REJECTED', 'APPROVAL_INVALID', '审批不存在、未批准、已使用、已过期，或与本次参数不一致'), t0, approvalId);
-    }
-    if (enq.kind === 'busy') {
-      return this.finishAudit(req, rail, params, paramsHash, fail('REJECTED', 'BUSY', '排队数已满，请稍后重试'), t0, approvalId);
-    }
+    if (enq.kind === 'approval_invalid') return done(fail('REJECTED', 'APPROVAL_INVALID', APPROVAL_INVALID_TEXT));
+    if (enq.kind === 'busy') return done(fail('REJECTED', 'BUSY', '排队数已满，请稍后重试'));
     if (enq.kind === 'needs_approval') {
       const approval = this.store.createOrReusePending({
         newId: newApprovalId,
@@ -256,31 +275,59 @@ export class Gateway {
         conflictCallId: enq.conflict?.call_id ?? null,
         now: this.opts.now(),
       });
-      return this.finishAudit(req, rail, params, paramsHash, this.pendingResult(base('PENDING_APPROVAL', 'none'), approval, enq.reasons, enq.conflict), t0, approval.id);
+      return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), approval, enq.reasons, enq.conflict), approval.id);
     }
 
     // ---- wait for the global executor lock (FIFO) ----
+    const waited = await this.waitForLock(callId, req.signal);
+    if (waited === 'CANCELLED') return done(fail('FAILED', 'CANCELLED', '客户端已取消（排队中，未执行）'));
+    if (waited === 'TIMEOUT') return done(fail('FAILED', 'TIMEOUT', '排队等待超时（未执行）'));
+
+    // ---- execute ----
+    const { exec, committedHere } = await this.execute(callId, rail, params, auth, req);
+    // the batch's next item must not run on this page: after a timeout the steps may even still be running
+    if (!exec.ok) await req.session?.close();
+
+    // read the commit flag only now: after a hard timeout the steps may have reached the commit step meanwhile
+    const { state, side } = callOutcome(rail, { ok: exec.ok, committed: exec.committed || committedHere() });
+    this.store.finish(callId, state, side, exec.error?.code ?? null, exec.ok ? exec.data : undefined, this.opts.now());
+    const r = base(exec.ok ? 'SUCCEEDED' : 'FAILED', side);
+    if (exec.ok) r.data = exec.data ?? {};
+    else if (exec.error) r.error = { code: exec.error.code, message: exec.error.detail, ...(exec.error.step ? { step: exec.error.step } : {}) };
+    return done(r, approvalId, exec);
+  }
+
+  /** Wait for the global executor lock; a queued call that gives up never ran. */
+  private async waitForLock(callId: string, signal: AbortSignal | undefined): Promise<'acquired' | 'CANCELLED' | 'TIMEOUT'> {
     const waitUntil = this.opts.now() + this.opts.queueWaitMs;
     for (;;) {
       const now = this.opts.now();
-      if (req.signal?.aborted) {
+      if (signal?.aborted) {
         this.store.abandon(callId, 'CANCELLED', now);
-        return this.finishAudit(req, rail, params, paramsHash, fail('FAILED', 'CANCELLED', '客户端已取消（排队中，未执行）'), t0, approvalId);
+        return 'CANCELLED';
       }
       if (now >= waitUntil) {
         this.store.abandon(callId, 'TIMEOUT', now);
-        return this.finishAudit(req, rail, params, paramsHash, fail('FAILED', 'TIMEOUT', '排队等待超时（未执行）'), t0, approvalId);
+        return 'TIMEOUT';
       }
-      if (this.store.tryAcquire(callId, now)) break;
+      if (this.store.tryAcquire(callId, now)) return 'acquired';
       await sleep(this.opts.pollMs);
     }
+  }
 
-    // ---- execute ----
+  /**
+   * Run the rail under the call timeout plus a grace period. The executor reports reaching the commit step
+   * through onCommitting (a CAS in the store); `committedHere` reads that flag at the time it is asked.
+   */
+  private async execute(
+    callId: string, rail: CompiledRail, params: Record<string, unknown>,
+    auth: { profile: AuthProfile; statePath: string } | undefined, req: CallRequest,
+  ): Promise<{ exec: ExecResult; committedHere: () => boolean }> {
     let committedHere = false;
-    const deadline = this.opts.now() + rail.callTimeoutMs;
+    const flag = () => committedHere;
     const ctl: ExecControl = {
       callId,
-      deadline,
+      deadline: this.opts.now() + rail.callTimeoutMs,
       onCommitting: () => {
         const ok = this.store.casCommitting(callId, this.opts.now());
         if (ok) committedHere = true;
@@ -288,37 +335,23 @@ export class Gateway {
       },
       onStepDone: (d, t) => req.onProgress?.(d, t),
     };
-    let exec: ExecResult;
+    const failed = (code: 'TIMEOUT' | 'INTERNAL', detail: string): ExecResult =>
+      ({ ok: false, error: { code, detail }, committed: committedHere, stepsDone: 0, blockedRequests: [] });
     let hardTimer: NodeJS.Timeout | undefined;
     try {
       const hardTimeout = new Promise<ExecResult>((resolve) => {
-        hardTimer = setTimeout(
-          () => resolve({ ok: false, error: { code: 'TIMEOUT', detail: 'execution exceeded the call timeout' }, committed: committedHere, stepsDone: 0, blockedRequests: [] }),
-          rail.callTimeoutMs + this.opts.execGraceMs,
-        );
+        hardTimer = setTimeout(() => resolve(failed('TIMEOUT', 'execution exceeded the call timeout')), rail.callTimeoutMs + this.opts.execGraceMs);
       });
-      exec = await Promise.race([
+      const exec = await Promise.race([
         this.executor.run({ rail, params, ...(auth ? { profile: auth.profile, storageStatePath: auth.statePath } : {}) }, ctl, req.session),
         hardTimeout,
       ]);
+      return { exec, committedHere: flag };
     } catch {
-      exec = { ok: false, error: { code: 'INTERNAL', detail: 'executor crashed' }, committed: committedHere, stepsDone: 0, blockedRequests: [] };
+      return { exec: failed('INTERNAL', 'executor crashed'), committedHere: flag };
     } finally {
       clearTimeout(hardTimer);
     }
-    // the batch's next item must not run on this page: after a timeout the steps may even still be running
-    if (!exec.ok) await req.session?.close();
-
-    const writeLike = rail.doc.risk !== 'read';
-    const committed = exec.committed || committedHere;
-    const state: CallState = exec.ok ? 'succeeded' : writeLike && committed ? 'failed_unknown' : 'failed_none';
-    const side: SideEffect = !writeLike ? 'none' : exec.ok ? 'committed' : committed ? 'unknown' : 'none';
-    this.store.finish(callId, state, side, exec.error?.code ?? null, exec.ok ? exec.data : undefined, this.opts.now());
-
-    const r = base(exec.ok ? 'SUCCEEDED' : 'FAILED', side);
-    if (exec.ok) r.data = exec.data ?? {};
-    else if (exec.error) r.error = { code: exec.error.code, message: exec.error.detail, ...(exec.error.step ? { step: exec.error.step } : {}) };
-    return this.finishAudit(req, rail, params, paramsHash, r, t0, approvalId, exec);
   }
 
   // ------------------------------------------------------------------ helpers

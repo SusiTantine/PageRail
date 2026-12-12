@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../../src/executor/executor.js';
-import { Gateway, type GatewayOptions, type RailExecutor } from '../../src/gateway/gateway.js';
+import { Gateway, type GatewayOptions, type RailExecutor, callOutcome, parseCallParams } from '../../src/gateway/gateway.js';
 import type { CallResult } from '../../src/gateway/result.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { openDb } from '../../src/store/db.js';
@@ -563,5 +563,26 @@ describe('batch calls (_items)', () => {
     expect(exec.sessions[0]!.closes).toBeGreaterThanOrEqual(1); // closed by the timeout, not left to the stray steps
     await sleep(400);
     expect(closesWhenStepsEnded).toBe(2);
+  });
+});
+
+describe('call phases', () => {
+  it('callOutcome: read rails never have side effects; a failed write is unknown once it reached commit', () => {
+    const read = mkRail('demo_r', 'read');
+    const write = mkRail('demo_w', 'write');
+    expect(callOutcome(read, { ok: false, committed: true })).toEqual({ state: 'failed_none', side: 'none' });
+    expect(callOutcome(read, { ok: true, committed: false })).toEqual({ state: 'succeeded', side: 'none' });
+    expect(callOutcome(write, { ok: true, committed: true })).toEqual({ state: 'succeeded', side: 'committed' });
+    expect(callOutcome(write, { ok: false, committed: true })).toEqual({ state: 'failed_unknown', side: 'unknown' });
+    expect(callOutcome(write, { ok: false, committed: false })).toEqual({ state: 'failed_none', side: 'none' });
+  });
+
+  it('parseCallParams splits off _approval_id and rejects before anything is counted', () => {
+    const rail = mkRail('demo_path', 'read', { steps: [{ goto: '/users/{{title}}/profile' }] });
+    expect(parseCallParams(rail, { title: 'alice' })).toEqual({ params: { title: 'alice' }, approvalId: null });
+    expect(parseCallParams(rail, { title: 'alice', _approval_id: 'nope' })).toMatchObject({ code: 'APPROVAL_INVALID' });
+    expect(parseCallParams(rail, { title: '.' })).toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(parseCallParams(rail, {})).toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(parseCallParams(rail, [1])).toMatchObject({ code: 'INVALID_PARAMS' });
   });
 });

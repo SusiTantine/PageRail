@@ -30,7 +30,7 @@ import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
 import { type ParamSchema, RISKS, riskRank } from '../spec/types.js';
 import { confirmRail } from '../confirm/rail-confirm.js';
 import { putRail } from '../rails/admin.js';
-import { openStore } from '../runtime.js';
+import { withStore } from '../runtime.js';
 import { loadSites } from '../rails/sites.js';
 import { coerceParams, collect } from './args.js';
 
@@ -371,12 +371,5 @@ function registerDraftAccept(draft: Command): void {
 
 /** How `draft accept` writes: the rails directory's shared write path, with this process's store. */
 export function railWriter(railsDir: string): AcceptIo['write'] {
-  return (source, previous) => {
-    const store = openStore();
-    try {
-      return putRail(railsDir, source, store, { expectPrevious: previous ?? null });
-    } finally {
-      store.db.close();
-    }
-  };
+  return (source, previous) => withStore((store) => putRail(railsDir, source, store, { expectPrevious: previous ?? null }));
 }

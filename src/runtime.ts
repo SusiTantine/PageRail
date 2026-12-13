@@ -54,6 +54,21 @@ export function openStore(owner = processOwnerId()): Store {
   return new Store(openDb(paths.stateDb()), owner);
 }
 
+/** Open the store for one command and close it afterwards, also when `fn` throws or its promise rejects. */
+export function withStore<T>(fn: (store: Store) => T): T {
+  const store = openStore();
+  let result: T;
+  try {
+    result = fn(store);
+  } catch (e) {
+    store.db.close();
+    throw e;
+  }
+  if (result instanceof Promise) return result.finally(() => store.db.close()) as T;
+  store.db.close();
+  return result;
+}
+
 /**
  * Content hash of each rail's file and its site entry, by rail name: what decides whether a rail changed
  * (a site moving to another address changes where the rail operates).

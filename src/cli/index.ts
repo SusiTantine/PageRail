@@ -15,7 +15,7 @@ import { NOT_CONFIRMED_TEXT, confirmRail } from '../confirm/rail-confirm.js';
 import { previewRail, putRail, putSite, removeRail, removeSite } from '../rails/admin.js';
 import { findSite } from '../spec/site.js';
 import { loadSites } from '../rails/sites.js';
-import { createRuntime, openStore } from '../runtime.js';
+import { createRuntime, withStore } from '../runtime.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { compileRailDir } from '../rails/load.js';
 import { SNAKE_CASE } from '../spec/template.js';
@@ -137,14 +137,14 @@ program
   .command('pending')
   .description('list approvals waiting for a decision')
   .action(() => {
-    const store = openStore();
-    const list = store.listPending(Date.now());
-    if (!list.length) console.log('没有待审批项。');
-    for (const a of list) {
-      console.log(`${a.id}  ${a.rail}  原因 ${(JSON.parse(a.reasons) as string[]).join('+')}  创建于 ${when(a.created_at)}`);
-      console.log(`          参数 ${displayJson(JSON.parse(a.params_preview))}`);
-    }
-    store.db.close();
+    withStore((store) => {
+      const list = store.listPending(Date.now());
+      if (!list.length) console.log('没有待审批项。');
+      for (const a of list) {
+        console.log(`${a.id}  ${a.rail}  原因 ${(JSON.parse(a.reasons) as string[]).join('+')}  创建于 ${when(a.created_at)}`);
+        console.log(`          参数 ${displayJson(JSON.parse(a.params_preview))}`);
+      }
+    });
   });
 
 program
@@ -154,8 +154,7 @@ program
   .action(async (opts: { channel?: string }) => {
     // Run by the agent after a batch (outside MCP: no request timeout). It waits until the user submits
     // or closes the window; it cannot approve anything by itself.
-    const store = openStore();
-    try {
+    await withStore(async (store) => {
       const pending = store.listPending(Date.now()).length;
       if (pending) process.stderr.write(`已打开审批窗口（${pending} 项待审批），等待用户逐条处理并提交……\n`);
       const r = await reviewApprovals(store, {
@@ -168,9 +167,7 @@ program
           : `${r.outcome === 'submitted' ? '用户已提交' : '用户关闭了窗口，没有提交'}：同意 ${count('approved')} 项，拒绝 ${count('denied')} 项，`
             + `未处理 ${count('pending')} 项。approved 的操作带 _approval_id 用原参数重试；denied 的不要重试；pending 的仍在等待，可以稍后再运行 pagerail review。`;
       console.log(JSON.stringify({ ...r, message }));
-    } finally {
-      store.db.close();
-    }
+    });
   });
 
 program
@@ -179,11 +176,9 @@ program
   .description('deny a pending operation (approving is only possible in the review window: pagerail review)')
   .action((raw: string) => {
     const id = normalizeApprovalId(raw);
-    const store = openStore();
-    const ok = id ? store.deny(id, Date.now()) : false;
+    const ok = id ? withStore((store) => store.deny(id, Date.now())) : false;
     console.log(ok ? `已拒绝 ${id}。10 分钟内相同操作会被直接拒绝。` : '找不到待审批的这条记录。');
     process.exitCode = ok ? 0 : 1;
-    store.db.close();
   });
 
 // ---------------------------------------------------------------- rails
@@ -244,14 +239,9 @@ rail
         return;
       }
     }
-    const store = openStore();
-    try {
-      const r = putRail(opts.rails, source, store, { expectPrevious: preview.previous ?? null });
-      console.log(JSON.stringify(r));
-      process.exitCode = r.status === 'invalid' ? 1 : 0;
-    } finally {
-      store.db.close();
-    }
+    const r = withStore((store) => putRail(opts.rails, source, store, { expectPrevious: preview.previous ?? null }));
+    console.log(JSON.stringify(r));
+    process.exitCode = r.status === 'invalid' ? 1 : 0;
   });
 
 rail
@@ -260,14 +250,9 @@ rail
   .option('--rails <dir>', 'rails directory', 'rails')
   .description('remove a rail; its file is kept in the history')
   .action((name: string, opts: { rails: string }) => {
-    const store = openStore();
-    try {
-      const r = removeRail(opts.rails, name, store);
-      console.log(JSON.stringify(r));
-      process.exitCode = r.status === 'removed' ? 0 : 1;
-    } finally {
-      store.db.close();
-    }
+    const r = withStore((store) => removeRail(opts.rails, name, store));
+    console.log(JSON.stringify(r));
+    process.exitCode = r.status === 'removed' ? 0 : 1;
   });
 
 // ---------------------------------------------------------------- site
@@ -296,14 +281,9 @@ site
   .option('--rails <dir>', 'rails directory', 'rails')
   .description("add a site, or change its name or address (refused when one of its rails would no longer pass the checks)")
   .action((code: string, opts: { title: string; url: string; rails: string }) => {
-    const store = openStore();
-    try {
-      const r = putSite(opts.rails, code, { title: opts.title, url: opts.url }, store);
-      console.log(JSON.stringify(r));
-      process.exitCode = r.status === 'invalid' ? 1 : 0;
-    } finally {
-      store.db.close();
-    }
+    const r = withStore((store) => putSite(opts.rails, code, { title: opts.title, url: opts.url }, store));
+    console.log(JSON.stringify(r));
+    process.exitCode = r.status === 'invalid' ? 1 : 0;
   });
 
 site

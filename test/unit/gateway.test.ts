@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../../src/executor/executor.js';
-import { Gateway, type GatewayOptions, type RailExecutor, callOutcome, parseCallParams } from '../../src/gateway/gateway.js';
+import { Gateway, type GatewayOptions, type RailExecutor, callOutcome } from '../../src/gateway/gateway.js';
+import { parseCallParams } from '../../src/gateway/params.js';
 import type { CallResult } from '../../src/gateway/result.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { openDb } from '../../src/store/db.js';
@@ -455,6 +456,14 @@ describe('batch calls (_items)', () => {
     expect(r.batch).toMatchObject({ total: 4, rejected: 3, not_run: 1, stopped: { index: null, code: 'INVALID_PARAMS' } });
     expect(r.results.map((x) => x.index)).toEqual([1, 2, 3]);
     expect(r.batch.stopped?.message).toContain('第 2、3、4 项');
+  });
+
+  it('the pre-check is the single-call check: a "." path segment in any item stops the batch before it runs', async () => {
+    const { gw, exec } = setup();
+    const r = await batch(gw, 'demo_path', [{ title: 'alice' }, { title: '..' }]);
+    expect(exec.runs).toHaveLength(0);
+    expect(r.batch).toMatchObject({ rejected: 1, not_run: 1, stopped: { code: 'INVALID_PARAMS' } });
+    expect(r.results[0]?.error?.message).toContain('"." 或 ".."');
   });
 
   it('refuses empty, oversized, mixed-in arguments and unknown rails without running anything', async () => {

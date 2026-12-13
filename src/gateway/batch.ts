@@ -4,9 +4,9 @@
  * checks all items up front, paces itself on rate limits, and stops where carrying on would be unsafe.
  */
 import type { ErrorCode } from '../errors.js';
-import { checkUploads } from '../local/uploads.js';
 import { BATCH_MAX_ITEMS, type CompiledRail } from '../spec/compile.js';
-import { newCallId, normalizeApprovalId } from './ids.js';
+import { newCallId } from './ids.js';
+import { parseCallParams } from './params.js';
 import type { BatchResult, CallResult } from './result.js';
 
 const BUSY_WAIT_MS = 2_000;
@@ -50,21 +50,12 @@ function rejected(rail: string, message: string): CallResult {
   };
 }
 
-/** Problems with one item, checked before anything runs; null when the item is fine. */
+/** Problems with one item, checked before anything runs (the same checks as a single call); null when fine. */
 function itemProblem(rail: CompiledRail, item: unknown): string | null {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return '每一项必须是参数对象';
-  const params = structuredClone(item) as Record<string, unknown>;
-  if ('_items' in params) return '项内不能再嵌套 _items';
-  if ('_approval_id' in params) {
-    const v = params._approval_id;
-    if (typeof v !== 'string' || !normalizeApprovalId(v)) return '_approval_id 格式不正确';
-    delete params._approval_id;
-  }
-  if (!rail.validateParams(params)) {
-    return `参数不符合 schema：${(rail.validateParams.errors ?? []).map((e) => `${e.instancePath || '/'} ${e.keyword}`).join('; ')}`;
-  }
-  const upload = checkUploads(rail.doc.steps, params);
-  return upload ? `step ${upload.step}: 上传文件不可用（${upload.problem}）` : null;
+  if ('_items' in item) return '项内不能再嵌套 _items';
+  const parsed = parseCallParams(rail, structuredClone(item));
+  return 'code' in parsed ? parsed.message : null;
 }
 
 export async function runBatch(req: BatchRequest, deps: BatchDeps): Promise<BatchResult> {

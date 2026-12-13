@@ -724,26 +724,29 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 
 ## 7. 代码目录
 
+依赖方向自上而下：`cli` / `mcp` 只做参数与输出；`runtime.ts` 是唯一的组装点；`spec` 不读写文件，也不依赖其他目录。
+
 ```
 PageRail/
   src/
-    spec/        types.ts  meta-schema.ts  check.ts（R1–R22）  compile.ts  template.ts  normalize.ts
-                 idempotency.ts  duration.ts  regex.ts
-    gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批）  batch.ts  result.ts  audit.ts  ids.ts
+    spec/        rail 的定义与检查，纯函数：types.ts  meta-schema.ts  check.ts（R1–R22，规则表 RULES）  compile.ts
+                 template.ts  normalize.ts  idempotency.ts  duration.ts  regex.ts  site.ts（站点表的内容规则）
+    rails/       rails 目录的读写：load.ts（编译整个目录）  sites.ts（sites.yaml）  admin.ts（预览、带版本校验的写入）
+    gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批、排队）  batch.ts  result.ts（调用信封）  audit.ts  ids.ts
+    executor/    executor.ts  expect.ts  extract.ts
+    browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
+    store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
                  browser-confirm.ts（共用的可信点击判定）
-    browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
-    executor/    executor.ts  expect.ts  extract.ts
-    store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
+    recorder/    record.ts（录制会话）  events.ts（事件解析与证据归属）  types.ts（录制数据）  inject.ts  pw-locator.ts
+                 build.ts（基线草稿）  to-yaml.ts  ground.ts（D1–D12）  bundle.ts  draft.ts  trial.ts  accept.ts（启用前的审阅内容）
+    local/       本机状态：paths.ts  profiles.ts  auth-state.ts（登录态加密保存与读取）  login.ts  uploads.ts（上传目录）
     mcp/         server.ts
-    recorder/    record.ts  inject.ts  pw-locator.ts  build.ts  to-yaml.ts  ground.ts（D1–D12）
-                 bundle.ts  draft.ts  trial.ts
-    cli/         index.ts  record-commands.ts
-    runtime.ts         # 组装 Store / Gateway / Executor
-    local/       本机状态：paths.ts（~/.pagerail 下各文件的位置）  profiles.ts  auth-state.ts（登录态加密保存与读取）
-                 login.ts（手动登录时打开浏览器、抓取登录态）  uploads.ts（上传目录）
-    rails/       rail 目录的读写：admin.ts（预览、带版本校验的写入）  sites.ts（sites.yaml）
-    http.ts  errors.ts  display.ts
+    cli/         index.ts  record-commands.ts  args.ts
+    runtime.ts   组装 Store / Gateway / Executor
+    errors.ts    错误码与审批原因（调用信封中的枚举）
+    http.ts      请求方法分类（写请求）
+    display.ts   展示外部文字前的转义
   rails/         sites.yaml  wp_search_posts.rail.yaml  wp_create_draft.rail.yaml  wp_trash_post.rail.yaml
   demo/wordpress/ docker-compose.yml  seed.sh  reset.sh
   skills/pagerail/   给 Agent 的使用说明

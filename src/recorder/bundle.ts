@@ -29,7 +29,7 @@ export interface DraftRecord {
 export const draftRailFile = (dir: string, name: string) => join(dir, `${name}.rail.yaml`);
 
 /** The recording as the agent sees it: author-provided fields at the top level, page-derived ones under `page`. */
-export function agentView(rec: Recording, meta: DraftMeta, brief: string, notes: string[]): unknown {
+function agentView(rec: Recording, meta: DraftMeta, brief: string, notes: string[]): unknown {
   return {
     rail: meta,
     brief,
@@ -57,11 +57,11 @@ export function agentView(rec: Recording, meta: DraftMeta, brief: string, notes:
   };
 }
 
-export function briefMarkdown(meta: DraftMeta, brief: string): string {
+function briefMarkdown(meta: DraftMeta, brief: string): string {
   return `# ${meta.name}：作者的讲解\n\n${brief.trim() || '（作者没有写说明）'}\n`;
 }
 
-export function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: string, acceptCmd: string, tryCmd: string): string {
+function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: string, acceptCmd: string, tryCmd: string): string {
   return `# 任务：为 PageRail 编写 rail「${meta.name}」
 
 你要根据作者的讲解和一次真实的录制，编写一个 PageRail rail（YAML），把这个网页操作变成 AI Agent 只能按轨道调用的工具。

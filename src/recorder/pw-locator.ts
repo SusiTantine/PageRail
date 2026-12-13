@@ -53,7 +53,7 @@ const MAX_DEPTH = 6;
 const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined);
 
 /** A selector string from Playwright (frame paths, `default` bodies) as a rail css locator, if it is plain css. */
-export function cssFromSelector(sel: unknown): Locator | string {
+function cssFromSelector(sel: unknown): Locator | string {
   const v = text(sel);
   if (!v) return '空选择器';
   if (/^(xpath=|\/\/|\.\.)/.test(v) || v.includes('internal:') || v.includes('>>')) return `选择器 ${v}`;

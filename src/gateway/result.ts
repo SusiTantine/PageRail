@@ -101,7 +101,7 @@ export interface BatchResult {
  * JSON Schema of a batch result. Items in `results` are loose here (each is checked against the rail's
  * envelope schema separately), so the published outputSchema stays small.
  */
-export function batchEnvelopeSchema(): Record<string, unknown> {
+function batchEnvelopeSchema(): Record<string, unknown> {
   const n = { type: 'integer', minimum: 0 };
   return {
     type: 'object',

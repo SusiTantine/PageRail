@@ -23,7 +23,7 @@ import type { Site } from '../spec/site.js';
 export type CheckedDraft = Required<Pick<DraftCheck, 'rail' | 'grounding' | 'source'>> & DraftCheck;
 
 /** Each step with the recorded action it was grounded on and the requests that action sent. */
-export function reviewSteps(c: CheckedDraft): RailReviewStep[] {
+function reviewSteps(c: CheckedDraft): RailReviewStep[] {
   const actions = c.record.recording.actions;
   return c.rail.doc.steps.map((step, i) => {
     const idx = c.grounding.mapping[i];
@@ -47,7 +47,7 @@ export function reviewSteps(c: CheckedDraft): RailReviewStep[] {
  * The skeleton built from the recording next to the agent's rail, both through the same serializer so only
  * content differences show (not formatting or comments). Undefined when the recording cannot be built.
  */
-export function skeletonOf(c: CheckedDraft): { built: string; agent: string } | undefined {
+function skeletonOf(c: CheckedDraft): { built: string; agent: string } | undefined {
   const { meta, recording } = c.record;
   try {
     const built = buildRail(recording, {
@@ -61,7 +61,7 @@ export function skeletonOf(c: CheckedDraft): { built: string; agent: string } | 
 }
 
 /** One line on the last trial run of this draft. */
-export function trialNote(trial: TrialResult | undefined, changed: boolean): string {
+function trialNote(trial: TrialResult | undefined, changed: boolean): string {
   if (!trial) return '还没有试跑';
   return `试跑${trial.ok ? '成功' : `失败（${trial.code ?? '?'}${trial.step ? `，第 ${trial.step} 步` : ''}）`}，${new Date(trial.at).toLocaleString()}`
     + `，${trial.startedBy === 'agent' ? '由 Agent 发起' : '在终端发起'}、在浏览器中确认`

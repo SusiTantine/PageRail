@@ -24,7 +24,7 @@ import { isMutating } from './build.js';
 import type { GroundingResult } from './ground.js';
 import type { Recording } from './types.js';
 
-export const TRIAL_FILE = 'trial.json';
+const TRIAL_FILE = 'trial.json';
 
 export interface TrialFile {
   params: Record<string, unknown>;

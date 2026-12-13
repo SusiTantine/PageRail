@@ -48,7 +48,7 @@ export interface Runtime {
   close(): Promise<void>;
 }
 
-export const processOwnerId = () => `${hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
+const processOwnerId = () => `${hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
 
 export function openStore(owner = processOwnerId()): Store {
   return new Store(openDb(paths.stateDb()), owner);

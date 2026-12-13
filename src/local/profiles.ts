@@ -12,7 +12,7 @@ export interface AuthProfile {
   loginUrlPattern?: string;
 }
 
-export function parseProfile(name: string, src: string): AuthProfile {
+function parseProfile(name: string, src: string): AuthProfile {
   const raw = parse(src, { schema: 'core', maxAliasCount: 0 }) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') throw new Error(`profile ${name}: 内容为空或不是对象`);
   const origin = raw.origin;

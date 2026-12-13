@@ -107,7 +107,7 @@ const sameOriginPath = (url: string, base: string): string => {
 
 const stripHash = (url: string) => url.replace(/#.*$/, '');
 /** A write request (not GET / HEAD / OPTIONS) sent within MUTATION_WINDOW_MS of the action. */
-export const isMutation = (r: ObservedResponse, a: RecordedAction) => isWriteMethod(r.method) && r.at - a.at <= MUTATION_WINDOW_MS;
+const isMutation = (r: ObservedResponse, a: RecordedAction) => isWriteMethod(r.method) && r.at - a.at <= MUTATION_WINDOW_MS;
 
 /** The recorded action sent a write request right after it. */
 export const isMutating = (a: RecordedAction) => a.responses.some((r) => isMutation(r, a));

@@ -9,7 +9,7 @@
 import { parseDocument } from 'yaml';
 
 /** No underscore: the code is the rail name prefix up to the first `_`, so it reads back unambiguously. */
-export const SITE_CODE = /^[a-z][a-z0-9]{1,15}$/;
+const SITE_CODE = /^[a-z][a-z0-9]{1,15}$/;
 const TITLE_MAX = 40;
 const LABEL_MAX = 40;
 

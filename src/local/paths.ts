@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /** Root of PageRail's local state. Override with PAGERAIL_HOME (used by tests). */
-export function pagerailHome(): string {
+function pagerailHome(): string {
   return process.env.PAGERAIL_HOME ?? join(homedir(), '.pagerail');
 }
 

@@ -94,7 +94,7 @@ export function decryptState(env: Envelope, k: Buffer): StorageState {
 }
 
 /** Owner-only access: 0600, and on Windows an ACL for the current user alone (best effort). */
-export function restrictToOwner(file: string): void {
+function restrictToOwner(file: string): void {
   try {
     chmodSync(file, 0o600);
   } catch {

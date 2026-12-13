@@ -5,7 +5,7 @@ import { type CompileOptions, type CompiledRail, RailCompileError, compileRailSo
 import { SiteTableError } from '../spec/site.js';
 import { SITES_FILE, loadSites } from './sites.js';
 
-export function compileRailFile(file: string, opts: Omit<CompileOptions, 'file'> = {}): CompiledRail {
+function compileRailFile(file: string, opts: Omit<CompileOptions, 'file'> = {}): CompiledRail {
   return compileRailSource(readFileSync(file, 'utf8'), { ...opts, file });
 }
 

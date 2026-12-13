@@ -80,7 +80,7 @@ function stripVendor(p: ParamSchema): Record<string, unknown> {
   return out;
 }
 
-export function buildParamsSchema(doc: RailDoc): Record<string, unknown> {
+function buildParamsSchema(doc: RailDoc): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   for (const [name, p] of Object.entries(doc.params.properties)) {
     properties[name] =
@@ -94,7 +94,7 @@ export function buildParamsSchema(doc: RailDoc): Record<string, unknown> {
 /** Most parameter sets one batch call (`_items`) may carry. */
 export const BATCH_MAX_ITEMS = 200;
 
-export function buildInputSchema(doc: RailDoc): Record<string, unknown> {
+function buildInputSchema(doc: RailDoc): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   for (const [name, p] of Object.entries(doc.params.properties)) properties[name] = stripVendor(p);
   properties._approval_id = {
@@ -148,7 +148,7 @@ function objectOutputSchema(fields: Record<string, Extractor>): Record<string, u
   return { type: 'object', additionalProperties: false, required, properties };
 }
 
-export function buildOutputSchema(doc: RailDoc): Record<string, unknown> {
+function buildOutputSchema(doc: RailDoc): Record<string, unknown> {
   return objectOutputSchema(doc.output ?? {});
 }
 

@@ -47,7 +47,7 @@ export interface ReviewResult {
   items: ReviewItem[];
 }
 
-export const CALL_STATE_LABEL: Record<string, string> = {
+const CALL_STATE_LABEL: Record<string, string> = {
   queued: '排队中',
   running: '执行中',
   committing: '提交中',

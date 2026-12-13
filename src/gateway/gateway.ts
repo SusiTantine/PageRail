@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs';
 import type { ApprovalReason, ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
-import type { AuthProfile } from '../local/profiles.js';
+import type { ProfileAuth } from '../local/auth-state.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
 import type { ApprovalRow, CallRow, CallState } from '../store/db.js';
@@ -35,7 +35,7 @@ export interface CallRequest {
 }
 
 export interface ProfileResolver {
-  (name: string): { profile: AuthProfile; statePath: string } | undefined;
+  (name: string): ProfileAuth | undefined;
 }
 
 export interface GatewayOptions {
@@ -208,7 +208,7 @@ export class Gateway {
     }
 
     // ---- login state must exist before we queue anything ----
-    let auth: { profile: AuthProfile; statePath: string } | undefined;
+    let auth: ProfileAuth | undefined;
     if (rail.doc.auth_profile) {
       auth = this.profiles(rail.doc.auth_profile);
       if (!auth || !existsSync(auth.statePath)) {
@@ -290,7 +290,7 @@ export class Gateway {
    */
   private async execute(
     callId: string, rail: CompiledRail, params: Record<string, unknown>,
-    auth: { profile: AuthProfile; statePath: string } | undefined, req: CallRequest,
+    auth: ProfileAuth | undefined, req: CallRequest,
   ): Promise<{ exec: ExecResult; committedHere: () => boolean }> {
     let committedHere = false;
     const flag = () => committedHere;

@@ -22,6 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { paths } from './paths.js';
+import type { AuthProfile } from './profiles.js';
 import { snakeFileName } from '../spec/template.js';
 
 export interface StorageState {
@@ -135,6 +136,14 @@ export function profileStatePath(name: string): string {
   const legacy = paths.profileStateLegacy(name);
   return !existsSync(file) && existsSync(legacy) ? legacy : file;
 }
+
+/** A profile together with its login state file: what a run needs to act as the logged-in user. */
+export interface ProfileAuth {
+  profile: AuthProfile;
+  statePath: string;
+}
+
+export const authOf = (profile: AuthProfile): ProfileAuth => ({ profile, statePath: profileStatePath(profile.name) });
 
 /**
  * What to give `browser.newContext({ storageState })`: an encrypted file is decrypted into memory (limited

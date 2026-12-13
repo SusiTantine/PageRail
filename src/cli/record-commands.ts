@@ -11,10 +11,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Interface, createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
-import { profileStatePath } from '../local/auth-state.js';
+import { type ProfileAuth, authOf } from '../local/auth-state.js';
 import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../local/paths.js';
-import { type AuthProfile, loadAllProfiles, loadProfile } from '../local/profiles.js';
+import { loadAllProfiles, loadProfile } from '../local/profiles.js';
 import { buildRail } from '../recorder/build.js';
 import { type AcceptIo, acceptDraft } from '../recorder/accept.js';
 import { writeBundle } from '../recorder/bundle.js';
@@ -94,8 +94,7 @@ function registerRecord(program: Command): void {
       const dir = join(opts.drafts, name);
       if (existsSync(dir) && !opts.force) throw new Error(`${dir} 已存在；用 --force 覆盖`);
 
-      let profile: AuthProfile | undefined;
-      let statePath: string | undefined;
+      let auth: ProfileAuth | undefined;
       if (opts.profile) {
         if (!existsSync(paths.profileConfig(opts.profile))) {
           throw new Error(
@@ -103,11 +102,10 @@ function registerRecord(program: Command): void {
               '（或者不用 --profile，匿名录制）',
           );
         }
-        profile = loadProfile(opts.profile);
-        statePath = profileStatePath(opts.profile);
-        if (!existsSync(statePath)) throw new Error(`profile "${opts.profile}" 还没有登录态，请先运行 pagerail login ${opts.profile}`);
+        auth = authOf(loadProfile(opts.profile));
+        if (!existsSync(auth.statePath)) throw new Error(`profile "${opts.profile}" 还没有登录态，请先运行 pagerail login ${opts.profile}`);
       }
-      const extra = [...(profile ? [profile.origin] : []), ...opts.allowOrigin].map((o) => new URL(o).origin);
+      const extra = [...(auth ? [auth.profile.origin] : []), ...opts.allowOrigin].map((o) => new URL(o).origin);
       const allowed = [...new Set([site.origin, ...extra])];
       const meta: DraftMeta = {
         name, risk: opts.risk as DraftMeta['risk'], site: site.code, allowed_origins: allowed, ...(opts.profile ? { auth_profile: opts.profile } : {}),
@@ -133,8 +131,8 @@ function registerRecord(program: Command): void {
       const session = await startRecording({
         allowedOrigins: allowed,
         start: opts.start ?? site.url,
-        ...(statePath ? { storageStatePath: statePath } : {}),
-        ...(profile?.locale ? { locale: profile.locale } : {}),
+        ...(auth ? { storageStatePath: auth.statePath } : {}),
+        ...(auth?.profile.locale ? { locale: auth.profile.locale } : {}),
         ...(opts.channel ? { channel: opts.channel } : {}),
         inspector: opts.inspector,
         log: (l) => console.log(l),
@@ -305,12 +303,7 @@ function registerDraftTry(draft: Command): void {
         rl?.close();
 
         // 3. run exactly as a real call would, after the person confirms it in the browser window
-        let profile: AuthProfile | undefined;
-        let statePath: string | undefined;
-        if (rail.doc.auth_profile) {
-          profile = loadProfile(rail.doc.auth_profile);
-          statePath = profileStatePath(rail.doc.auth_profile);
-        }
+        const auth = rail.doc.auth_profile ? authOf(loadProfile(rail.doc.auth_profile)) : undefined;
         const confirm = trialNeedsConfirmation(rail, c.grounding, c.record.recording);
         say(confirm
           ? `将打开浏览器窗口，在 ${rail.doc.allowed_origins[0]} 上试跑；在窗口里点击“开始试跑”之前不会做任何操作。`
@@ -318,7 +311,7 @@ function registerDraftTry(draft: Command): void {
         const outcome = await runTrial(rail, t.params, {
           startedBy,
           confirm,
-          ...(profile ? { profile } : {}), ...(statePath ? { storageStatePath: statePath } : {}),
+          ...(auth ? { profile: auth.profile, storageStatePath: auth.statePath } : {}),
           ...(opts.channel ? { channel: opts.channel } : {}), ...(dataSource ? { source: dataSource } : {}),
           log: say,
         });

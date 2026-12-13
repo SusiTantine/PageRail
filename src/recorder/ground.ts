@@ -175,7 +175,7 @@ export function riskFloor(actions: Array<{ a: RecordedAction; i: number }>): { r
   for (const { a, i } of actions) {
     const e = riskOfAction(a);
     if (!e) continue;
-    if (riskRank(e.risk) > riskRank(risk)) risk = e.risk;
+    risk = maxRisk(risk, e.risk);
     reasons.push(`${e.risk}：第 ${i + 1} 个录制操作${e.reason}`);
   }
   return { risk, reasons };
@@ -364,7 +364,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
       used.add(i);
       cursor = j + 1;
       samples = checkDialog(step, a, path, samples, params, err, warn);
-      if (riskRank(doc.risk) > 0 && isMutating(a) && !step.commit) {
+      if (doc.risk !== 'read' && isMutating(a) && !step.commit) {
         err('D5', `${path}/commit`, `对应的录制操作（第 ${i + 1} 个）发出过写请求，这一步必须标 commit: true`);
       }
       return;
@@ -415,7 +415,7 @@ export function checkGrounding(rail: CompiledRail, rec: Recording, meta: DraftMe
   }
 
   // ---- D12 the recorder's evidence and duplicate protection are the floor: may be tightened, not loosened
-  if (riskRank(doc.risk) > 0) checkFloorKept(rail, rec, meta, samples, err);
+  if (doc.risk !== 'read') checkFloorKept(rail, rec, meta, samples, err);
 
   return { diagnostics, mapping, samples };
 }

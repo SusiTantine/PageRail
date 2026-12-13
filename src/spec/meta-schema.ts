@@ -3,7 +3,7 @@
  * It defines the *shape* of a rail; semantic rules (R1–R17) live in check.ts.
  */
 import { DURATION_PATTERN } from './duration.js';
-import { ACTION_KEYS, LOCATOR_PRIMARY_KEYS } from './types.js';
+import { ACTION_KEYS, LOCATOR_PRIMARY_KEYS, RISKS } from './types.js';
 
 /** Rail names: also checked by the CLI before recording. */
 export const RAIL_NAME_PATTERN = '^[a-z][a-z0-9_]{2,63}$';
@@ -275,7 +275,7 @@ export const railMetaSchema = {
     spec_version: { const: 1 },
     name: { type: 'string', pattern: RAIL_NAME_PATTERN },
     description: { type: 'string', minLength: 1, maxLength: 500 },
-    risk: { enum: ['read', 'write', 'destructive'] },
+    risk: { enum: [...RISKS] },
     site: { type: 'string', pattern: '^[a-z][a-z0-9]{1,15}$' },
     allowed_origins: { type: 'array', minItems: 1, uniqueItems: true, items: nonEmpty },
     auth_profile: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },

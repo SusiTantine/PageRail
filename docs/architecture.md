@@ -65,7 +65,7 @@ Executor 不知道 Gateway 的存在，可以单独测试；Gateway 通过接口
 ```
   请求进入
      ▼
-  参数校验（ajv，含 custom 动作 args）──失败──► REJECTED (INVALID_PARAMS)
+  参数校验（ajv；URL 路径中的 "." / ".."；上传文件）──失败──► REJECTED (INVALID_PARAMS)
      ▼
   限流检查 ──超限──► REJECTED (RATE_LIMITED)
      ▼
@@ -165,7 +165,7 @@ interface Gateway {
 
 **(1) 参数校验**
 - ajv（`allErrors: true`、`useDefaults: true`），按服务端参数 schema 校验；`default` 在此填入，之后的模板渲染和幂等键都使用填充后的值。
-- rail 中 `custom` 步骤的 `args` 在此**渲染模板并按动作声明的 schema 校验**，失败同样返回 `INVALID_PARAMS`（入队前，不产生副作用）。
+- 用在 URL 路径里的参数不能是 `.` 或 `..`；上传文件必须在上传目录内（rail-spec.md 3.3）。批量调用（`_items`）在执行任何一项前，对每一项做同样的检查（`src/gateway/params.ts`）。
 - 错误信息只包含 JSON 路径和规则名，不回显参数值，避免把超长注入文本原样反射。
 - CLI `--param k=v` 按参数 schema 的类型转换（如 `post_id` 转为 integer）；MCP 输入不做类型转换（不启用 ajv `coerceTypes`）。
 
@@ -660,7 +660,7 @@ interface BatchResult {
 
 | 错误码 | status | 含义 | 建议 Agent 行为 |
 |---|---|---|---|
-| `INVALID_PARAMS` | REJECTED | 参数（或 custom 动作参数）不符合 schema | 修正参数 |
+| `INVALID_PARAMS` | REJECTED | 参数不符合 schema，或会改变 URL 路径、上传文件不可用 | 修正参数 |
 | `RATE_LIMITED` | REJECTED | 超出频率限制 | 等待 `retry_after_s` |
 | `BUSY` | REJECTED | 排队数已满 | 稍后重试 |
 | `APPROVAL_INVALID` | REJECTED | 审批不存在/未批准/已用/过期/参数不一致 | 告知用户 |
@@ -724,7 +724,12 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 
 ## 7. 代码目录
 
-依赖方向自上而下：`cli` / `mcp` 只做参数与输出；`runtime.ts` 是唯一的组装点；`spec` 不读写文件，也不依赖其他目录。
+依赖方向：
+- `spec` 不读写文件，也不依赖其他目录；`browser`、`local`、`store` 只依赖 `spec`（以及 `http.ts` / `errors.ts`）。
+- `executor` 依赖 `browser` / `local`；`gateway` 只通过 `RailExecutor` 接口使用执行器（引用的是类型）。
+- `rails` 依赖 `store`：改动或删除 rail 时让它的待审批失效。`confirm` 依赖 `store`（审批窗口）。
+- `recorder` 依赖 `browser`、`executor`、`confirm`：试跑（trial.ts）自己创建一个 Executor 并在确认窗口里等真实点击，不经过 Gateway。
+- `runtime.ts` 组装 MCP 服务用的 Store / Gateway / Executor；`cli` / `mcp` 在最上层。
 
 ```
 PageRail/
@@ -732,7 +737,8 @@ PageRail/
     spec/        rail 的定义与检查，纯函数：types.ts  meta-schema.ts  check.ts（R1–R22，规则表 RULES）  compile.ts
                  template.ts  normalize.ts  idempotency.ts  duration.ts  regex.ts  site.ts（站点表的内容规则）
     rails/       rails 目录的读写：load.ts（编译整个目录）  sites.ts（sites.yaml）  admin.ts（预览、带版本校验的写入）
-    gateway/     gateway.ts（参数校验、限流、幂等碰撞、审批、排队）  batch.ts  result.ts（调用信封）  audit.ts  ids.ts
+    gateway/     gateway.ts（限流、幂等碰撞、审批、排队、执行）  params.ts（参数校验）  batch.ts  result.ts（调用信封）
+                 audit.ts  ids.ts
     executor/    executor.ts  expect.ts  extract.ts
     browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）

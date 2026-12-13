@@ -125,7 +125,11 @@ export function buildRail(rec: Recording, opts: BuildOptions): BuiltRail {
   const typed = rec.actions.filter((a) => a.kind === 'fill' && !a.sensitive && a.value).map((a) => a.value as string);
 
   const same = (x?: RecordedAction, y?: RecordedAction) => !!x?.pick && !!y?.pick && JSON.stringify(x.pick.locator) === JSON.stringify(y.pick.locator);
-  const stepActions = rec.actions.filter((a) => a.kind !== 'extract');
+  // copies: merging below moves evidence between actions, and the caller's recording must stay as recorded
+  // (it is written to recording.json and built again by the grounding check and the accept review)
+  const stepActions = rec.actions
+    .filter((a) => a.kind !== 'extract')
+    .map((a) => ({ ...a, responses: [...a.responses], urls: [...a.urls], statuses: [...a.statuses] }));
   // Consecutive fills of the same field: keep the last one.
   // A click that only focused the field filled / selected right after it is not a step either.
   const actions: RecordedAction[] = [];

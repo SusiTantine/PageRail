@@ -89,6 +89,20 @@ describe('parseEvent (the page can call the binding with anything)', () => {
 });
 
 describe('buildRail', () => {
+  it('does not change the recording it is given (a focusing click merged into the fill, repeated fills)', () => {
+    const rec = recording([
+      act('goto', { url: `${O}/form` }),
+      act('click', { pick: pick({ label: 'Title' }), urls: [`${O}/form#t`] }),
+      fill('Title', 'a', { responses: [post(`${O}/autosave`)] }),
+      fill('Title', 'ab', { statuses: [{ pick: pick({ css: '#m' }), text: 'Saved' }] }),
+      act('click', { pick: pick({ role: 'button', name: 'Save' }), responses: [post(`${O}/save`)] }),
+    ]);
+    const before = JSON.stringify(rec);
+    const first = JSON.stringify(buildRail(rec, { name: 'x_form', risk: 'write' }).doc);
+    expect(JSON.stringify(rec)).toBe(before);
+    expect(JSON.stringify(buildRail(rec, { name: 'x_form', risk: 'write' }).doc)).toBe(first);
+  });
+
   it('destructive GET link: falls back to the last step as commit, with evidence from the navigation', () => {
     const rec = recording(
       [

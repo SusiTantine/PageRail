@@ -728,7 +728,7 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 - `spec` 不读写文件，也不依赖其他目录；`browser`、`local`、`store` 只依赖 `spec`（以及 `http.ts` / `errors.ts`）。
 - `executor` 依赖 `browser` / `local`；`gateway` 只通过 `RailExecutor` 接口使用执行器（引用的是类型）。
 - `rails` 依赖 `store`：改动或删除 rail 时让它的待审批失效。`confirm` 依赖 `store`（审批窗口）。
-- `recorder` 依赖 `browser`、`executor`、`confirm`：试跑（trial.ts）自己创建一个 Executor 并在确认窗口里等真实点击，不经过 Gateway。
+- `recorder` 依赖 `browser`、`executor`、`confirm`：试跑（trial.ts）自己创建一个 Executor，在 confirm/trial-confirm.ts 的确认页等真实点击，不经过 Gateway。
 - `runtime.ts` 组装 MCP 服务用的 Store / Gateway / Executor；`cli` / `mcp` 在最上层。
 
 ```
@@ -743,7 +743,7 @@ PageRail/
     browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
-                 browser-confirm.ts（共用的可信点击判定）
+                 trial-confirm.ts（试跑前确认）  browser-confirm.ts（共用的可信点击判定）
     recorder/    record.ts（录制会话）  events.ts（事件解析与证据归属）  types.ts（录制数据）  inject.ts  pw-locator.ts
                  build.ts（基线草稿）  to-yaml.ts  ground.ts（D1–D12）  bundle.ts  draft.ts  trial.ts  accept.ts（启用前的审阅内容）
     local/       本机状态：paths.ts  profiles.ts  auth-state.ts（登录态加密保存与读取）  login.ts  uploads.ts（上传目录）

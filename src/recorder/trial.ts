@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
-import { DECISION_SCRIPT, waitForDecision } from '../confirm/browser-confirm.js';
+import { confirmTrialInPage } from '../confirm/trial-confirm.js';
 import { type ExecResult, Executor } from '../executor/executor.js';
 import { paths } from '../local/paths.js';
 import type { AuthProfile } from '../local/profiles.js';
@@ -136,66 +136,6 @@ export type TrialOutcome =
 
 const MINUTES_5 = 5 * 60 * 1000;
 const FINAL_PAGE_MS = 5_000;
-const RISK_TEXT: Record<string, string> = {
-  read: '只读操作：只读取页面，不改动网站数据',
-  write: '写入操作：会在网站上真实写入数据',
-  destructive: '破坏性操作：会在网站上真实删除或覆盖数据，可能无法恢复',
-};
-
-/**
- * Shown in the trial's own window before anything happens. Only a real click of the person counts
- * (`isTrusted`); the page has no network access and the values are set as text, never as HTML.
- */
-const CONFIRM_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>PageRail 试跑确认</title>
-<style>
-body{font:15px/1.6 system-ui,sans-serif;margin:40px auto;max-width:760px;color:#222}
-h1{font-size:22px;margin:0 0 16px}
-.risk{padding:10px 14px;border-radius:6px;margin:12px 0;background:#fff4e6;border:1px solid #e8590c}
-.risk.read{background:#ebfbee;border-color:#2b8a3e}.risk.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
-table{border-collapse:collapse;width:100%;margin:12px 0}td{border:1px solid #ddd;padding:6px 10px;vertical-align:top;word-break:break-all}
-td:first-child{width:180px;color:#555;white-space:nowrap}
-.muted{color:#777;font-size:13px}
-button{font:inherit;padding:8px 22px;margin-right:12px;cursor:pointer;border-radius:6px;border:1px solid #888;background:#fff}
-#go{background:#1c7ed6;color:#fff;border-color:#1c7ed6}button:disabled{opacity:.5;cursor:default}
-#state{margin-top:14px;font-weight:600}
-</style></head><body>
-<h1>确认试跑 rail「<span id="name"></span>」</h1>
-<div>站点：<b id="site"></b></div>
-<div id="risk" class="risk"></div>
-<div>发起方：<span id="by"></span></div>
-<div class="muted" id="source"></div>
-<table id="params"></table>
-<p class="muted">点击“开始试跑”后，PageRail 会在这个窗口里按 rail 的步骤真实执行一次（共 <span id="steps"></span> 步），你可以看着它操作。试跑结束后，最终页面会停留几秒，然后窗口自动关闭；结果会报告给发起试跑的终端或 Agent。</p>
-<button id="go" type="button" data-decision="go" disabled>开始试跑</button><button id="cancel" type="button" data-decision="cancel" disabled>取消</button>
-<div id="state"></div>
-<script>${DECISION_SCRIPT}</script>
-<script>
-(() => {
-  const $ = (id) => document.getElementById(id);
-  window.__pagerailState = (text) => { $('state').textContent = text; };
-  window.__pagerailShow = (d) => {
-    $('name').textContent = d.name;
-    $('site').textContent = d.site;
-    $('risk').textContent = d.riskText;
-    $('risk').className = 'risk ' + d.risk;
-    $('by').textContent = d.by;
-    $('source').textContent = d.source ? '数据来源：' + d.source : '';
-    $('steps').textContent = String(d.steps);
-    const t = $('params');
-    if (!d.params.length) t.insertRow().insertCell().textContent = '（这个 rail 没有参数）';
-    for (const [k, v] of d.params) {
-      const r = t.insertRow();
-      r.insertCell().textContent = k;
-      r.insertCell().textContent = v;
-    }
-    // only now that everything is shown can the person decide
-    window.__pagerailSetButtons(true);
-  };
-})();
-</script></body></html>`;
-
-const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
-
 /**
  * Run the draft once, exactly as a real call would execute (same executor, session and domain lock), in a
  * visible browser: the window first shows what is about to run, and nothing happens until the person
@@ -205,7 +145,6 @@ const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 export async function runTrial(rail: CompiledRail, params: Record<string, unknown>, opts: TrialRunOptions): Promise<TrialOutcome> {
   const log = opts.log ?? (() => {});
   const executor = new Executor({ headless: opts.headless ?? false, trace: true, ...(opts.channel ? { channel: opts.channel } : {}) });
-  const sensitive = new Set(rail.sensitiveParams);
   let notConfirmed: 'cancelled' | 'timeout' | 'closed' | undefined;
   let confirmedAt: number | undefined;
   try {
@@ -226,28 +165,12 @@ export async function runTrial(rail: CompiledRail, params: Record<string, unknow
             log('只读操作，不需要确认，直接开始试跑。');
             return;
           }
-          await page.setContent(CONFIRM_HTML);
-          await page.evaluate((d) => (globalThis as unknown as { __pagerailShow(x: unknown): void }).__pagerailShow(d), {
-            name: rail.doc.name,
-            site: rail.doc.allowed_origins[0] ?? '',
-            risk: rail.doc.risk,
-            riskText: RISK_TEXT[rail.doc.risk] ?? rail.doc.risk,
-            by: opts.startedBy === 'agent' ? 'Agent（由你在这里确认）' : '终端',
-            source: opts.source ?? '',
-            steps: rail.doc.steps.length,
-            params: Object.entries(params).map(([k, v]) => [k, sensitive.has(k) ? '●●●●（敏感参数，不显示）' : shown(v)]),
-          });
           log('请在打开的浏览器窗口中查看试跑内容，点击“开始试跑”或“取消”。');
-          const decision = await waitForDecision(page, opts.confirmTimeoutMs ?? MINUTES_5);
-          const go = decision.kind === 'chosen' && decision.value === 'go';
-          const state = (text: string) =>
-            page.evaluate((t) => (globalThis as unknown as { __pagerailState(s: string): void }).__pagerailState(t), text).catch(() => {});
-          if (!go) {
-            notConfirmed = decision.kind === 'chosen' ? 'cancelled' : decision.kind;
-            await state('已取消，可以关闭这个窗口。');
+          const decision = await confirmTrialInPage(page, { rail, params, startedBy: opts.startedBy, ...(opts.source ? { source: opts.source } : {}) }, opts.confirmTimeoutMs ?? MINUTES_5);
+          if (decision !== 'go') {
+            notConfirmed = decision;
             throw new Error('trial not confirmed');
           }
-          await state('已确认，正在试跑……');
           confirmedAt = Date.now();
           log('已确认，开始试跑。');
         },

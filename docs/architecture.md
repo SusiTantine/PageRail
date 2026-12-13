@@ -745,7 +745,7 @@ PageRail/
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
                  trial-confirm.ts（试跑前确认）  browser-confirm.ts（共用的可信点击判定）
     recorder/    record.ts（录制会话）  events.ts（事件解析与证据归属）  types.ts（录制数据）  inject.ts  pw-locator.ts
-                 build.ts（基线草稿）  to-yaml.ts  ground.ts（D1–D12）  bundle.ts  draft.ts  trial.ts  accept.ts（启用前的审阅内容）
+                 build.ts（基线草稿）  to-yaml.ts  ground.ts（D1–D12）  bundle.ts  draft.ts  trial.ts  accept.ts（启用：检查、审阅内容、确认后写入）
     local/       本机状态：paths.ts  profiles.ts  auth-state.ts（登录态加密保存与读取）  login.ts  uploads.ts（上传目录）
     mcp/         server.ts
     cli/         index.ts  record-commands.ts  args.ts

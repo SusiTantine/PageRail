@@ -16,19 +16,19 @@ import { displayJson, escapeUnsafe } from '../display.js';
 import { paths } from '../local/paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from '../local/profiles.js';
 import { buildRail } from '../recorder/build.js';
-import { buildAcceptReview } from '../recorder/accept.js';
+import { type AcceptIo, acceptDraft } from '../recorder/accept.js';
 import { writeBundle } from '../recorder/bundle.js';
 import { type DraftCheck, checkDraft } from '../recorder/draft.js';
 import { type DraftMeta, recordingFloor } from '../recorder/ground.js';
 import { startRecording } from '../recorder/record.js';
 import { toYaml } from '../recorder/to-yaml.js';
 import {
-  type TrialStarter, checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
+  type TrialStarter, checkTrialParams, loadTrialFile, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
 } from '../recorder/trial.js';
 import { formatDiagnostic } from '../spec/compile.js';
 import { RAIL_NAME_PATTERN } from '../spec/meta-schema.js';
 import { type ParamSchema, RISKS, riskRank } from '../spec/types.js';
-import { NOT_CONFIRMED_TEXT, type RailConfirmOutcome, type RailReview, confirmRail } from '../confirm/rail-confirm.js';
+import { confirmRail } from '../confirm/rail-confirm.js';
 import { putRail } from '../rails/admin.js';
 import { openStore } from '../runtime.js';
 import { loadSites } from '../rails/sites.js';
@@ -361,84 +361,29 @@ function registerDraftAccept(draft: Command): void {
     .option('--force', 'overwrite an existing rail')
     .option('--channel <channel>', 'browser channel, e.g. msedge')
     .description('enable the draft as a rail, once you click 启用 in the window that opens (run in your terminal, or by your agent after asking you in the chat)')
-    .action(async (name: string, opts: AcceptOptions & { channel?: string }) => {
+    .action(async (name: string, opts: { drafts: string; rails: string; baseline?: boolean; force?: boolean; channel?: string }) => {
       // Started in the author's terminal or by the author's agent (then the result is a JSON line on stdout).
       const tty = process.stdin.isTTY === true && process.stdout.isTTY === true;
       const say = (line: string) => (tty ? console.log(line) : console.error(line));
-      const { code, ...result } = await acceptDraft(name, opts, {
+      const { channel, ...rest } = opts;
+      const { code, ...result } = await acceptDraft(name, { ...rest, profiles: loadAllProfiles(), sites: loadSites(opts.rails), cli: cliPrefix() }, {
         tty, say,
-        confirm: (review) => confirmRail(review, { ...(opts.channel ? { channel: opts.channel } : {}), log: say }),
+        confirm: (review) => confirmRail(review, { ...(channel ? { channel } : {}), log: say }),
+        write: railWriter(opts.rails),
       });
       if (!tty) console.log(JSON.stringify(result));
       process.exitCode = code;
     });
 }
 
-export interface AcceptOptions { drafts: string; rails: string; baseline?: boolean; force?: boolean }
-
-export interface AcceptIo {
-  tty: boolean;
-  say: (line: string) => void;
-  /** Shows the rail to the person and waits for the click (confirmRail; tests pass a headless one). */
-  confirm: (review: RailReview) => Promise<RailConfirmOutcome>;
-}
-
-/** `draft accept`: checks the draft again, and writes it to rails/ only once the person clicked 启用. */
-export async function acceptDraft(name: string, opts: AcceptOptions, io: AcceptIo): Promise<{ status: string; code: number } & Record<string, unknown>> {
-  // Nothing is written until the person clicks 启用 in the window (rail-confirm.ts).
-  const { tty, say } = io;
-  const finish = (status: string, extra: Record<string, unknown>, code: number) => ({ status, ...extra, code });
-  const out = join(opts.rails, `${name}.rail.yaml`);
-  if (existsSync(out) && !opts.force) {
-    say(`${out} 已存在；用 --force 覆盖`);
-    return finish('exists', { file: out }, 1);
-  }
-  const c = checkDraft(name, { draftsDir: opts.drafts, profiles: loadAllProfiles(), sites: loadSites(opts.rails), ...(opts.baseline ? { baseline: true } : {}) });
-  if (!c.ok || !c.rail || !c.grounding || c.source === undefined) {
-    if (tty) printDiagnostics(c);
-    say('检查未通过，不能启用。');
-    return finish('check_failed', { errors: c.diagnostics.filter((d) => d.level === 'error').length }, 1);
-  }
-  const trial = loadTrialResult(name);
-  const trialChanged = !!trial && trial.railSha256 !== sourceHash(c.source);
-  // steps added without a recording (R21): only checked by a trial of exactly this version
-  const added = c.rail.doc.steps.flatMap((s, i) => (s.added ? [{ step: i + 1, description: s.description ?? '' }] : []));
-  if (added.length && !(trial?.ok && !trialChanged)) {
-    say(`这个 rail 有 ${added.length} 个补充的步骤（录制中没有），启用前须在当前版本上试跑成功`
-      + `（${!trial ? '还没有试跑' : !trial.ok ? '上次试跑失败' : '试跑之后 rail 有修改'}）：先运行 ${cliPrefix()} draft try ${name}。`);
-    return finish('trial_required', { added_steps: added }, 1);
-  }
-  // 1. the person decides in a window, whoever started this (an interactive terminal proves nothing)
-  const previous = existsSync(out) ? readFileSync(out, 'utf8') : undefined;
-  const review = buildAcceptReview({ ...c, rail: c.rail, grounding: c.grounding, source: c.source }, {
-    ...(previous !== undefined ? { previous } : {}), startedBy: tty ? 'terminal' : 'agent',
-    ...(trial ? { trial } : {}), trialChanged, ...(opts.baseline ? { baseline: true } : {}),
-  });
-  say(`将打开窗口展示 rail ${name}；在窗口里点击“启用”之前不会写入。`);
-  const outcome = await io.confirm(review);
-  if (outcome !== 'confirmed') {
-    say(`没有启用：${NOT_CONFIRMED_TEXT[outcome]}。`);
-    return finish('not_confirmed', { reason: outcome }, 1);
-  }
-
-  // 2. write exactly what was shown
-  const store = openStore();
-  try {
-    const r = putRail(opts.rails, c.source, store, { expectPrevious: previous ?? null });
-    if (r.status === 'invalid') {
-      say(`不能启用：${r.errors.join('；')}`);
-      return finish('check_failed', { errors: r.errors.length }, 1);
+/** How `draft accept` writes: the rails directory's shared write path, with this process's store. */
+export function railWriter(railsDir: string): AcceptIo['write'] {
+  return (source, previous) => {
+    const store = openStore();
+    try {
+      return putRail(railsDir, source, store, { expectPrevious: previous ?? null });
+    } finally {
+      store.db.close();
     }
-    say(`已启用：${r.file}${r.backup ? `（旧版本已备份到 ${r.backup}）` : ''}。正在运行的 PageRail MCP 服务会自动加载它，`
-      + 'Agent 的工具列表随之更新；调用时同样经过 Gateway 的校验、限流、碰撞与审批。');
-  } finally {
-    store.db.close();
-  }
-  return finish('accepted', {
-    file: out,
-    risk: c.rail.doc.risk,
-    warnings: c.diagnostics.filter((d) => d.level === 'warning').length,
-    added_steps: added,
-    trial: trial ? { ok: trial.ok, changed_since: trialChanged, ...(trial.code ? { code: trial.code } : {}) } : null,
-  }, 0);
+  };
 }

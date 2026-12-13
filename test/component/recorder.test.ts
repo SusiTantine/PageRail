@@ -12,7 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { parse, stringify } from 'yaml';
-import { acceptDraft } from '../../src/cli/record-commands.js';
+import { railWriter } from '../../src/cli/record-commands.js';
+import { acceptDraft } from '../../src/recorder/accept.js';
+import { loadAllProfiles } from '../../src/local/profiles.js';
+import { loadSites } from '../../src/rails/sites.js';
 import { confirmRail } from '../../src/confirm/rail-confirm.js';
 import { writeBundle } from '../../src/recorder/bundle.js';
 import { checkDraft } from '../../src/recorder/draft.js';
@@ -382,9 +385,10 @@ describe('authoring bundle: record → agent writes the rail → draft check', (
       // click in a window (the CLI opens a visible one; here the same page, headless, clicked by the test)
       const accept = async (extra: { force?: boolean } = {}, decide: (p: Page) => Promise<void> = (p) => p.locator('#go:not([disabled])').click()) => {
         let deciding: Promise<void> | undefined;
-        const r = await acceptDraft(meta.name, { drafts, rails: railsDir, ...extra }, {
+        const r = await acceptDraft(meta.name, { drafts, rails: railsDir, profiles: loadAllProfiles(), sites: loadSites(railsDir), cli: 'pagerail', ...extra }, {
           tty: false, say: () => {},
           confirm: (review) => confirmRail(review, { headless: true, timeoutMs: 20_000, onPage: (p) => { deciding = decide(p); } }),
+          write: railWriter(railsDir),
         });
         await deciding;
         return r;

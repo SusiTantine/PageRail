@@ -29,7 +29,7 @@ program.name('pagerail').description('Turn fixed web operations into safe, on-ra
 program
   .command('check')
   .argument('[dir]', 'directory with *.rail.yaml', 'rails')
-  .option('--no-profiles', 'skip auth profile checks (R11), e.g. in CI')
+  .option('--no-profiles', 'skip auth profile checks (R11 / R23), e.g. in CI')
   .description('compile rails and run static checks')
   .action((dir: string, opts: { profiles: boolean }) => {
     const { rails, failures } = compileRailDir(dir, { profiles: opts.profiles ? loadAllProfiles() : null });
@@ -87,8 +87,9 @@ browserOptions(program.command('mcp'))
   .action(async (opts: BrowserOpts) => {
     // stdout carries JSON-RPC: every diagnostic goes to stderr
     const log = (m: string) => process.stderr.write(`[pagerail] ${m}\n`);
+    // a rail whose profile does not exist yet is served: calling it reports that a login is needed (R23)
     const rt = createRuntime({
-      railsDir: opts.rails, trace: opts.trace,
+      railsDir: opts.rails, trace: opts.trace, missingProfile: 'warning',
       ...(opts.headless ? { headless: true } : {}), ...(opts.channel ? { channel: opts.channel } : {}),
     });
     if (rt.failures.length) {

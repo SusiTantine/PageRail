@@ -130,6 +130,9 @@ export async function runBatch(req: BatchRequest, deps: BatchDeps): Promise<Batc
     if (r.error?.code === 'AUTH_EXPIRED') {
       return stop(index, 'AUTH_EXPIRED', `第 ${index + 1} 项发现登录失效，整批已停止，${left}请让用户登录（pagerail login）后，只把未完成的项重新批量调用。`);
     }
+    if (r.error?.code === 'CONFIG_INVALID') {
+      return stop(index, 'CONFIG_INVALID', `第 ${index + 1} 项因本机配置问题没有执行，整批已停止，${left}${r.error.message}`);
+    }
     if (r.side_effect === 'unknown') {
       return stop(index, r.error?.code ?? 'INTERNAL', `第 ${index + 1} 项结果不明（可能已经生效），整批已停止，${left}不要自动重试这一项，请用户到网站上核实。`);
     }

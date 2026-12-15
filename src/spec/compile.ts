@@ -195,6 +195,7 @@ export function compileRailObject(raw: unknown, opts: CompileOptions = {}): Comp
   if (file !== undefined) checkOpts.fileName = basename(file);
   if (opts.actions !== undefined) checkOpts.actions = opts.actions;
   if (opts.profiles !== undefined) checkOpts.profiles = opts.profiles;
+  if (opts.missingProfile !== undefined) checkOpts.missingProfile = opts.missingProfile;
   if (opts.sites !== undefined) checkOpts.sites = opts.sites;
   const diagnostics = checkRail(doc, checkOpts);
 

@@ -217,12 +217,27 @@ describe('R10 / R11 / R12', () => {
     expect(warnings(ds)).toContain('R10');
   });
 
-  it('R11: missing profile / origin mismatch / skipped', () => {
+  it('R11 / R23: origin mismatch / missing profile / skipped', () => {
     const withProfile = (r: any) => { r.auth_profile = 'wp_admin'; };
-    expect(errors(diagnostics(withProfile, { profiles: new Map() }))).toContain('R11');
-    expect(errors(diagnostics(withProfile, { profiles: new Map([['wp_admin', { origin: 'http://other:1' }]]) }))).toContain('R11');
+    const mismatch = new Map([['wp_admin', { origin: 'http://other:1' }]]);
+    expect(errors(diagnostics(withProfile, { profiles: mismatch }))).toEqual(['R11']);
     expect(errors(diagnostics(withProfile, { profiles: new Map([['wp_admin', { origin: 'http://localhost:8080' }]]) }))).toEqual([]);
     expect(errors(diagnostics(withProfile, { profiles: null }))).toEqual([]);
+    // a missing profile is an error by default; the login command it names carries the origin a new profile needs
+    const missing = diagnostics(withProfile, { profiles: new Map() });
+    expect(errors(missing)).toEqual(['R23']);
+    expect(missing[0]?.message).toContain('pagerail login wp_admin --origin http://localhost:8080');
+  });
+
+  it('R23 is a warning only when asked; R11 stays an error either way', () => {
+    const withProfile = (r: any) => { r.auth_profile = 'wp_admin'; };
+    const missing = diagnostics(withProfile, { profiles: new Map(), missingProfile: 'warning' });
+    expect(errors(missing)).toEqual([]);
+    expect(warnings(missing)).toEqual(['R23']);
+    expect(errors(diagnostics(withProfile, { profiles: new Map(), missingProfile: 'error' }))).toEqual(['R23']);
+    const mismatch = new Map([['wp_admin', { origin: 'http://other:1' }]]);
+    expect(errors(diagnostics(withProfile, { profiles: mismatch, missingProfile: 'warning' }))).toEqual(['R11']);
+    expect(errors(diagnostics(withProfile, { profiles: mismatch, missingProfile: 'error' }))).toEqual(['R11']);
   });
 
   it.each<[string, (r: any) => void]>([

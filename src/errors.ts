@@ -14,6 +14,7 @@ export type ErrorCode =
   | 'DOMAIN_BLOCKED'
   | 'WRITE_BLOCKED'
   | 'AUTH_EXPIRED'
+  | 'CONFIG_INVALID'
   | 'TIMEOUT'
   | 'CANCELLED'
   | 'OUTPUT_INVALID'

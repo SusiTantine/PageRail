@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../../src/executor/executor.js';
-import { Gateway, type GatewayOptions, type RailExecutor, callOutcome } from '../../src/gateway/gateway.js';
+import { Gateway, type GatewayOptions, type ProfileResolver, type RailExecutor, callOutcome } from '../../src/gateway/gateway.js';
+import { paths } from '../../src/local/paths.js';
+import { profileResolver } from '../../src/runtime.js';
 import { parseCallParams } from '../../src/gateway/params.js';
 import type { CallResult } from '../../src/gateway/result.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
@@ -593,5 +595,87 @@ describe('call phases', () => {
     expect(parseCallParams(rail, { title: '.' })).toMatchObject({ code: 'INVALID_PARAMS' });
     expect(parseCallParams(rail, {})).toMatchObject({ code: 'INVALID_PARAMS' });
     expect(parseCallParams(rail, [1])).toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+});
+
+describe('auth profile at call time', () => {
+  const prevHome = process.env.PAGERAIL_HOME;
+  afterEach(() => {
+    if (prevHome === undefined) delete process.env.PAGERAIL_HOME;
+    else process.env.PAGERAIL_HOME = prevHome;
+  });
+
+  const authRail = mkRail('demo_auth', 'write', { auth_profile: 'demo_admin' });
+  function setupAuth(resolver: ProfileResolver) {
+    const store = new Store(openDb(join(mkdtempSync(join(tmpdir(), 'pagerail-gw-')), 'state.db')), 'proc-A');
+    const exec = new FakeExecutor();
+    const gw = new Gateway(new Map([[authRail.doc.name, authRail]]), store, exec, resolver, null, { pollMs: 10, queueWaitMs: 1_000 });
+    gateways.push(gw);
+    const calls = () => (store.db.prepare('SELECT COUNT(*) AS n FROM calls').get() as { n: number }).n;
+    return { gw, exec, calls, call: (title: string) => gw.call({ rail: 'demo_auth', params: { title }, origin: 'mcp' }) };
+  }
+  /** A temporary PAGERAIL_HOME with profile demo_admin at `origin` (and its login state file when `loggedIn`). */
+  function home(profile?: { yaml: string; loggedIn?: boolean }) {
+    process.env.PAGERAIL_HOME = mkdtempSync(join(tmpdir(), 'pagerail-home-'));
+    if (!profile) return;
+    mkdirSync(paths.profilesDir(), { recursive: true });
+    writeFileSync(paths.profileConfig('demo_admin'), profile.yaml);
+    if (profile.loggedIn) writeFileSync(paths.profileState('demo_admin'), '{}');
+  }
+  const resolverOver = () => profileResolver(() => new Map());
+
+  it('a profile that does not exist: AUTH_EXPIRED with the login command, not queued, no browser', async () => {
+    home();
+    const { call, exec, calls } = setupAuth(resolverOver());
+    const r = await call('a');
+    expect(r).toMatchObject({ ok: false, status: 'FAILED', side_effect: 'none' });
+    expect(code(r)).toBe('AUTH_EXPIRED');
+    expect(r.error?.message).toContain('尚未登录');
+    expect(r.error?.message).toContain('pagerail login demo_admin --origin http://localhost:1');
+    expect(exec.runs).toHaveLength(0);
+    expect(calls()).toBe(0);
+  });
+
+  it('a profile with no login state yet: AUTH_EXPIRED without --origin (the profile exists)', async () => {
+    home({ yaml: 'origin: http://localhost:1\n' });
+    const { call, exec, calls } = setupAuth(resolverOver());
+    const r = await call('a');
+    expect(code(r)).toBe('AUTH_EXPIRED');
+    expect(r.error?.message).toContain('pagerail login demo_admin（');
+    expect(exec.runs).toHaveLength(0);
+    expect(calls()).toBe(0);
+  });
+
+  it.each([
+    ['its origin is not allowed by the rail', 'origin: http://other:1\n', '不在 allowed_origins 中'],
+    ['its file does not parse', 'origin: [unclosed\n', '无法读取'],
+  ])('a profile loaded at call time whose %s: CONFIG_INVALID, not AUTH_EXPIRED, not queued', async (_, yaml, text) => {
+    home({ yaml, loggedIn: true });
+    const { call, exec, calls } = setupAuth(resolverOver());
+    const r = await call('a');
+    expect(r).toMatchObject({ ok: false, status: 'REJECTED', side_effect: 'none' });
+    expect(code(r)).toBe('CONFIG_INVALID');
+    expect(r.error?.message).toContain(text);
+    expect(r.error?.message).toContain('重新登录不能解决');
+    expect(exec.runs).toHaveLength(0);
+    expect(calls()).toBe(0);
+  });
+
+  it('the origin is tested per calling rail, also for a profile already loaded', async () => {
+    home({ yaml: 'origin: http://localhost:1\n', loggedIn: true });
+    const loaded = new Map([['demo_admin', { name: 'demo_admin', origin: 'http://localhost:1' }]]);
+    const resolve = profileResolver(() => loaded);
+    expect(resolve('demo_admin', authRail)).toMatchObject({ statePath: paths.profileState('demo_admin') });
+    const elsewhere = mkRail('demo_elsewhere', 'write', { auth_profile: 'demo_admin', allowed_origins: ['http://localhost:2'] });
+    expect(resolve('demo_admin', elsewhere)).toEqual({ problem: 'profile "demo_admin" 的 origin "http://localhost:1" 不在 allowed_origins 中' });
+  });
+
+  it('a batch stops at the first CONFIG_INVALID item', async () => {
+    home({ yaml: 'origin: http://other:1\n', loggedIn: true });
+    const { gw, exec } = setupAuth(resolverOver());
+    const r = await gw.callBatch({ rail: 'demo_auth', items: [{ title: 'a' }, { title: 'b' }], origin: 'mcp' });
+    expect(r.batch.stopped).toMatchObject({ index: 0, code: 'CONFIG_INVALID' });
+    expect(r.results).toHaveLength(1);
+    expect(exec.runs).toHaveLength(0);
   });
 });

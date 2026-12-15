@@ -403,7 +403,7 @@ idempotency:
 
 ## 8. 静态检查规则
 
-`pagerail check` 与 MCP 启动时执行。**E** = error（拒绝加载），**W** = warning。
+`pagerail check` 与 MCP 启动时执行。**E** = error（拒绝加载），**W** = warning。R23 在 MCP 服务启动和热加载时降为 warning（见表中说明），其余规则在各处级别相同。
 
 | 规则 | 级别 | 内容 |
 |---|---|---|
@@ -417,7 +417,7 @@ idempotency:
 | R8 | E | 输出 string 字段必须有 `maxLength`；`list` 必须有 `max_items` 且 ≤ 100、不得嵌套；`capture` 正则恰好一个捕获组；字段名不得以 `_truncated` 结尾 |
 | R9 | W | 使用了 `css` 定位器 |
 | R10 | W | read rail 声明了 `idempotency`（将被忽略） |
-| R11 | E | `auth_profile` 对应的 profile 配置存在，且其 `origin` 在 `allowed_origins` 内（`check --no-profiles` 可跳过，供 CI 使用） |
+| R11 | E | `auth_profile` 对应的 profile 存在时，其 `origin` 在 `allowed_origins` 内（`check --no-profiles` 可跳过，供 CI 使用） |
 | R12 | E | rail 中所有正则（`url_matches`、`capture`、`matches`，以及会作用于 Agent 输入的参数 `pattern`）都能以 `u` 标志编译，且通过现成的 ReDoS 检测库（如 `safe-regex2`）的检查 |
 | R13 | E | 最后一个 `commit: true` 步骤的 `expect` 至少包含一项强证据：`response`、`url_matches` 或 `text` |
 | R14 | E | `response` 期望只能用于有动作的步骤，不能用于 `assert` / `wait_for` |
@@ -429,6 +429,7 @@ idempotency:
 | R20 | E | 声明了 `site`，且站点表中有这个代号；`name` 以"代号_"开头；站点地址的 origin 在 `allowed_origins` 内；站点表本身格式正确（第 10 节） |
 | R21 | E | `added: true` 的步骤只能用 `goto` / `click` / `fill` / `clear` / `select` / `check` / `uncheck` / `press` / `hover`，不能是 commit 步骤，不能声明 `dialog`，必须有 `description`；最多 3 个；`assert` / `wait_for` 不标 `added`（3.4） |
 | R22 | W | 没有 `enum` / `pattern` 约束的 string 参数用在 URL 路径或定位器里：调用方能借它改变访问的页面或操作的元素（查询参数中的值经过编码，不报） |
+| R23 | E / W | `auth_profile` 对应的 profile 配置存在（`check --no-profiles` 可跳过）。`pagerail check`、`run`、`draft check`、`rail put` 中为 E；MCP 服务启动和热加载时为 W：rail 照常作为 tool 提供，调用时返回 `AUTH_EXPIRED` 并给出 `pagerail login` 命令。之后用户登录、新建了 profile，不用重启即可调用；那时同样检查 R11 的 origin，不符时返回 `CONFIG_INVALID` |
 
 所有正则在运行时同样以 `u` 标志编译。
 

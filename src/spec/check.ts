@@ -1,5 +1,5 @@
 /**
- * Static checks R1–R22 (rail-spec.md 8): one function per rule group, run in order by checkRail (RULES). Runs on a document that already passed the meta-schema.
+ * Static checks R1–R23 (rail-spec.md 8): one function per rule group, run in order by checkRail (RULES). Runs on a document that already passed the meta-schema.
  */
 import { checkRegex, captureGroupCount } from './regex.js';
 import { PARAM_REF, SNAKE_CASE, pathRefs, scanTemplate } from './template.js';
@@ -25,8 +25,13 @@ export interface CheckOptions {
   fileName?: string;
   /** Registered custom actions (R15). */
   actions?: ReadonlyMap<string, ActionInfo>;
-  /** Loaded auth profiles by name, or null to skip R11 (`check --no-profiles`). */
+  /** Loaded auth profiles by name, or null to skip R11 / R23 (`check --no-profiles`). */
   profiles?: ReadonlyMap<string, { origin: string }> | null;
+  /**
+   * Level of R23 (the auth profile does not exist). 'warning' only where the rail can still be served and
+   * the call itself reports that a login is needed (the MCP server and its hot reload); default 'error'.
+   */
+  missingProfile?: Level;
   /** The site table (sites.yaml); undefined skips R20 (rails compiled outside a rails directory, e.g. in tests). */
   sites?: ReadonlyMap<string, { origin: string; title: string }>;
 }
@@ -436,15 +441,33 @@ function ruleAdvice(c: CheckContext): void {
   if (c.doc.risk === 'read' && c.doc.idempotency) c.warn('R10', '/idempotency', 'read rail 的 idempotency 将被忽略');
 }
 
-/** R11: the auth profile exists and its origin is allowed. */
+/**
+ * R11's test: why a profile may not be used by a rail with these allowed origins, or undefined if it may.
+ * Also run when a call loads a profile that did not exist at startup (runtime.ts profileResolver).
+ */
+export function profileOriginProblem(name: string, origin: string, allowedOrigins: Iterable<string>): string | undefined {
+  for (const o of allowedOrigins) if (o === origin) return undefined;
+  return `profile "${name}" 的 origin "${origin}" 不在 allowed_origins 中`;
+}
+
+/** The command that creates profile `name` and logs in; `origin` is needed only while the profile does not exist. */
+export const loginCommand = (name: string, origin?: string): string =>
+  `pagerail login ${name}${origin ? ` --origin ${origin}` : ''}`;
+
+/** R11: the auth profile's origin is allowed. R23: the profile exists (its level: opts.missingProfile). */
 function ruleAuthProfile(c: CheckContext): void {
   const { doc, opts } = c;
   if (!doc.auth_profile || opts.profiles === null || opts.profiles === undefined) return;
   const prof = opts.profiles.get(doc.auth_profile);
-  if (!prof) c.err('R11', '/auth_profile', `找不到 auth profile "${doc.auth_profile}"（~/.pagerail/profiles/${doc.auth_profile}.yaml）`);
-  else if (!c.origins.has(prof.origin)) {
-    c.err('R11', '/auth_profile', `profile "${doc.auth_profile}" 的 origin "${prof.origin}" 不在 allowed_origins 中`);
+  if (!prof) {
+    const origin = (doc.site ? opts.sites?.get(doc.site)?.origin : undefined) ?? doc.allowed_origins[0];
+    const report = opts.missingProfile === 'warning' ? c.warn : c.err;
+    report('R23', '/auth_profile', `找不到 auth profile "${doc.auth_profile}"（~/.pagerail/profiles/${doc.auth_profile}.yaml）：`
+      + `调用这个 rail 之前需要先运行 ${loginCommand(doc.auth_profile, origin)}`);
+    return;
   }
+  const problem = profileOriginProblem(doc.auth_profile, prof.origin, c.origins);
+  if (problem) c.err('R11', '/auth_profile', problem);
 }
 
 /** R20: the site is in the site table, its origin is allowed, and the name carries its code. */

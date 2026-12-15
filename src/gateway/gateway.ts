@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import type { ApprovalReason, ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
 import type { ProfileAuth } from '../local/auth-state.js';
+import { loginCommand } from '../spec/check.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { idempotencyValues } from '../spec/idempotency.js';
 import type { ApprovalRow, CallRow, CallState } from '../store/db.js';
@@ -34,8 +35,14 @@ export interface CallRequest {
   session?: ExecSession;
 }
 
+/**
+ * A rail's auth profile at call time: its login, undefined when the profile does not exist, or why it may not
+ * be used by this rail (a configuration problem, reported as CONFIG_INVALID).
+ */
+export type ProfileLookup = ProfileAuth | { problem: string } | undefined;
+
 export interface ProfileResolver {
-  (name: string): ProfileAuth | undefined;
+  (name: string, rail: CompiledRail): ProfileLookup;
 }
 
 export interface GatewayOptions {
@@ -207,13 +214,21 @@ export class Gateway {
       return done(fail('REJECTED', 'APPROVAL_INVALID', APPROVAL_INVALID_TEXT));
     }
 
-    // ---- login state must exist before we queue anything ----
+    // ---- the profile must be usable and logged in before we queue anything ----
     let auth: ProfileAuth | undefined;
-    if (rail.doc.auth_profile) {
-      auth = this.profiles(rail.doc.auth_profile);
-      if (!auth || !existsSync(auth.statePath)) {
-        return done(fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请运行 pagerail login ${rail.doc.auth_profile}（会打开浏览器窗口，请用户在窗口中登录后关闭窗口），然后重试`));
+    const profileName = rail.doc.auth_profile;
+    if (profileName) {
+      const found = this.profiles(profileName, rail);
+      if (found && 'problem' in found) {
+        return done(fail('REJECTED', 'CONFIG_INVALID', `${found.problem}。这是本机配置问题，重新登录不能解决，没有执行；`
+          + `请告知用户检查 profile 配置（~/.pagerail/profiles/${profileName}.yaml）和 rail 的 allowed_origins`));
       }
+      if (!found || !existsSync(found.statePath)) {
+        // a profile that does not exist yet is created by the same command, given the site's address
+        const cmd = loginCommand(profileName, found ? undefined : rail.site?.origin ?? rail.doc.allowed_origins[0]);
+        return done(fail('FAILED', 'AUTH_EXPIRED', `尚未登录：请运行 ${cmd}（会打开浏览器窗口，请用户在窗口中登录后关闭窗口），然后重试`));
+      }
+      auth = found;
     }
 
     // ---- enqueue transaction ----

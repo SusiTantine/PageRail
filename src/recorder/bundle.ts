@@ -97,7 +97,7 @@ function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: string, 
 - **D12** 录制推断出的成功证据（基线草稿最后一个 commit 步骤的 response / url_matches / text）只能改得更严格，不能去掉；模式不能宽泛到随便一个地址都满足；\`idempotency.window\` 不能短于 10 分钟。
 - 上传（\`upload\`）只能从作者机器上的上传目录里按文件名选文件（\`files\` 里只能是文件名或参数，不能含路径），并且必须是 commit 步骤（R19）。
 - **D9** 录制时弹出过对话框的步骤，必须用 \`dialog\` 声明，且 \`type\` 和 \`action\` 与作者当时的选择（\`dialog_answers\`）一致；\`message_contains\` 必须是录制到的提示文字的一部分。没弹出对话框的步骤不能声明 \`dialog\`。
-- 另外必须通过 rail-spec.md 第 8 节的全部静态检查（R1–R22），例如最后一个 commit 步骤要有强证据（R13）。
+- 另外必须通过 rail-spec.md 第 8 节的全部静态检查（R1–R23），例如最后一个 commit 步骤要有强证据（R13）。
 
 ## 编写要点
 

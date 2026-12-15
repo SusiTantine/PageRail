@@ -135,7 +135,7 @@ Agent            MCP/Gateway                  Store                审批窗口
 
 1. YAML 解析（禁用自定义 tag，`yaml` 库的 `core` schema）。
 2. 用 ajv 按 **rail 元 schema** 校验结构（字段定义见 [rail-spec.md](rail-spec.md)）。`params` 的形状受元 schema 限制（rail-spec.md 1.1）。
-3. 静态检查（规则 R1–R22，见 rail-spec.md 第 8 节），区分 error 与 warning；有 error 拒绝加载。
+3. 静态检查（规则 R1–R23，见 rail-spec.md 第 8 节），区分 error 与 warning；有 error 拒绝加载。
    rails 目录按其中的站点表 `sites.yaml`（rail-spec.md 第 10 节）检查 `site`，未写 `allowed_origins` 的 rail 取站点地址。
 4. 生成：
    - **服务端参数 schema**：作者的 `params` + 编译器自动追加的约束（rail-spec.md 1.1），用于 ajv 校验；
@@ -243,7 +243,7 @@ interface Gateway {
 
 **(5) 排队与执行锁**
 
-- **入队前先确认登录态存在**：rail 声明了 `auth_profile` 而对应的登录态文件不存在时，直接返回 `AUTH_EXPIRED`（`side_effect: none`），不占用队列。
+- **入队前先确认登录态存在**：rail 声明了 `auth_profile` 而对应的 profile 配置或登录态文件不存在时，直接返回 `AUTH_EXPIRED`（`side_effect: none`），不占用队列、不打开浏览器。MCP 服务启动时没有的 profile（R23 降为 warning）在调用时从磁盘读取，读到后按该 rail 的 `allowed_origins` 检查 origin（与 R11 同一个检查）；配置文件无法解析或 origin 不符时返回 `CONFIG_INVALID`，同样不入队。
 - **队列在 SQLite 中**：`queued` 状态的调用记录就是队列，跨进程共享。全局排队数上限 5，超出返回 `BUSY`。
 - **执行锁**：`executor_lock` 表中只有一行，记录持有者与租约。进程只有在持有锁、且自己的调用是全局最早的 `queued` 记录时，才能把它改为 `running` 并开始执行（全局 FIFO）。等待中的进程每 200 ms 检查一次。
 - 串行是有意为之：演示站只有一个登录会话，且串行彻底避免了并发争用问题。
@@ -280,7 +280,7 @@ Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超
 | `RATE_LIMITED` | 等 `retry_after_s` 后重试同一项（没有执行过，安全） |
 | `BUSY` | 每 2 秒重试同一项，30 次后整批停下 |
 | `PENDING_APPROVAL`、其他 `REJECTED` | 记下，继续下一项 |
-| `FAILED`（含 `AUTH_EXPIRED`）或 `side_effect: unknown` | 整批停下，后面的项不执行：页面可能已变化、需要登录，或需要人工核实 |
+| `FAILED`（含 `AUTH_EXPIRED`）、`CONFIG_INVALID` 或 `side_effect: unknown` | 整批停下，后面的项不执行：页面可能已变化、需要登录、本机配置有误，或需要人工核实 |
 | 客户端取消 | 当前项按单次调用的取消规则处理，后面的项不执行 |
 
 - 各项共用一个 BrowserContext（4.3），不再每项开关一次浏览器窗口；某一项没有成功（含超时）时立即关闭，下一项另开一个。
@@ -559,7 +559,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 
 同时在 `~/.pagerail/drafts/<name>/` 保存录制原件。**校验只使用这份原件**，Agent 修改工作目录里的 `recording.json` 不影响结果。
 
-**`pagerail draft check <name>`**：编译 + 静态检查（R1–R22，站点表取自 `--rails` 指定的 rails 目录）+ 接地检查。Agent 根据输出反复修改，直到没有 error。
+**`pagerail draft check <name>`**：编译 + 静态检查（R1–R23，站点表取自 `--rails` 指定的 rails 目录）+ 接地检查。Agent 根据输出反复修改，直到没有 error。
 
 | 规则 | 级别 | 内容 |
 |---|---|---|
@@ -673,7 +673,8 @@ interface BatchResult {
 | `DIALOG_UNEXPECTED` | FAILED | 页面弹出了 rail 没有声明（或与声明不符）的对话框，未作回答 | 看 `side_effect`；需要作者在 rail 中声明该对话框 |
 | `DOMAIN_BLOCKED` | FAILED | 主框架试图导航到白名单外 | 停止 |
 | `WRITE_BLOCKED` | FAILED | 补充步骤（rail-spec.md 3.4）期间页面要发出写请求，已在发出前拦下 | 停止，告知用户 rail 需要修改 |
-| `AUTH_EXPIRED` | FAILED | 登录态失效 | 让用户执行 `pagerail login` |
+| `AUTH_EXPIRED` | FAILED | 尚未登录或登录态失效 | 让用户执行消息中的 `pagerail login` 命令 |
+| `CONFIG_INVALID` | REJECTED | 本机配置有误：profile 配置文件无法解析，或其 `origin` 不在 rail 的 `allowed_origins` 内；没有执行 | 告知用户检查配置；重新登录不能解决 |
 | `TIMEOUT` | FAILED | 排队等待超时（`side_effect: none`），或执行超时 | 看 `side_effect` |
 | `CANCELLED` | FAILED | 客户端在排队阶段取消（仅记入审计，客户端已不再等待结果） | — |
 | `OUTPUT_INVALID` | FAILED | 提取结果不符合 outputSchema | 停止 |
@@ -734,7 +735,7 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 ```
 PageRail/
   src/
-    spec/        rail 的定义与检查，纯函数：types.ts  meta-schema.ts  check.ts（R1–R22，规则表 RULES）  compile.ts
+    spec/        rail 的定义与检查，纯函数：types.ts  meta-schema.ts  check.ts（R1–R23，规则表 RULES）  compile.ts
                  template.ts  normalize.ts  idempotency.ts  duration.ts  regex.ts  site.ts（站点表的内容规则）
     rails/       rails 目录的读写：load.ts（编译整个目录）  sites.ts（sites.yaml）  admin.ts（预览、带版本校验的写入）
     gateway/     gateway.ts（限流、幂等碰撞、审批、排队、执行）  params.ts（参数校验）  batch.ts  result.ts（调用信封）

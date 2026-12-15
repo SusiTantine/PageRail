@@ -39,7 +39,8 @@ PageRail 把固定的网页操作做成 MCP 工具（每个 rail 一个）。命
 
 ## 其他结果
 
-- `AUTH_EXPIRED`：运行 `pagerail login <profile>`，请用户在打开的浏览器里登录后关闭窗口，再重试。
+- `AUTH_EXPIRED`：运行消息里给出的 `pagerail login` 命令，请用户在打开的浏览器里登录后关闭窗口，再重试（不用重启 MCP 服务）。
+- `CONFIG_INVALID`：本机的 profile 配置有误，重新登录不能解决；不要重试，把消息转告用户。
 - `side_effect: unknown`：可能已经生效，不要自动重试，请用户到网站上核实。
 - 其他失败（`INVALID_PARAMS` 除外）：操作已安全停下，说明原因，不要尝试绕过。`INVALID_PARAMS` 时向用户要正确的参数。
 

@@ -1,14 +1,15 @@
 /** Wires compiled rails, the store, the executor and the gateway for one process. */
 import { createHash, randomBytes } from 'node:crypto';
-import { type FSWatcher, mkdirSync, readFileSync, watch } from 'node:fs';
+import { type FSWatcher, existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { authOf } from './local/auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
-import { Gateway, type GatewayOptions } from './gateway/gateway.js';
+import { Gateway, type GatewayOptions, type ProfileResolver } from './gateway/gateway.js';
 import { paths } from './local/paths.js';
-import { type AuthProfile, loadAllProfiles } from './local/profiles.js';
+import { type AuthProfile, loadAllProfiles, loadProfile } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
+import { type Level, profileOriginProblem } from './spec/check.js';
 import { type CompiledRail, type RailCompileError } from './spec/compile.js';
 import { compileRailDir } from './rails/load.js';
 import { openDb } from './store/db.js';
@@ -21,6 +22,12 @@ export interface RuntimeOptions {
   headless?: boolean;
   trace?: boolean;
   gateway?: Partial<GatewayOptions>;
+  /**
+   * What a rail whose auth profile does not exist is (R23): 'error' keeps it, and the whole set, from loading
+   * (`pagerail run`); 'warning' serves it, and a call reports that a login is needed (the MCP server, so it
+   * starts before the user has logged in). Default 'error'.
+   */
+  missingProfile?: Level;
 }
 
 export interface ReloadResult {
@@ -85,11 +92,34 @@ function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
   }));
 }
 
+/**
+ * The profile of a call. One not loaded yet (created by `pagerail login` while the server runs) is read from
+ * disk and kept; its origin is tested against the calling rail's allowed origins each time, as R11 does when
+ * compiling. A profile that does not exist is undefined: the call reports that a login is needed.
+ */
+export function profileResolver(profiles: () => Map<string, AuthProfile>): ProfileResolver {
+  return (name, rail) => {
+    let profile = profiles().get(name);
+    if (!profile) {
+      if (!existsSync(paths.profileConfig(name))) return undefined;
+      try {
+        profile = loadProfile(name);
+      } catch (e) {
+        return { problem: `profile "${name}" 的配置文件无法读取（${(e as Error).message}）` };
+      }
+      profiles().set(name, profile);
+    }
+    const problem = profileOriginProblem(name, profile.origin, rail.doc.allowed_origins);
+    return problem ? { problem } : authOf(profile);
+  };
+}
+
 export function createRuntime(opts: RuntimeOptions): Runtime {
   // a bad PAGERAIL_PROXY fails here, with its own message, rather than as an INTERNAL error on the first call
   proxyFromEnv();
+  const compileOpts = (profiles: Map<string, AuthProfile>) => ({ profiles, missingProfile: opts.missingProfile ?? 'error' });
   let profiles: Map<string, AuthProfile> = loadAllProfiles();
-  const first = compileRailDir(opts.railsDir, { profiles });
+  const first = compileRailDir(opts.railsDir, compileOpts(profiles));
   let hashes = railHashes(first.rails);
   const store = openStore();
   const executor = new Executor({
@@ -101,10 +131,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     new Map(first.rails.map((r) => [r.doc.name, r])),
     store,
     executor,
-    (name) => {
-      const profile = profiles.get(name);
-      return profile ? authOf(profile) : undefined;
-    },
+    profileResolver(() => profiles),
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
     { ...opts.gateway },
@@ -117,7 +144,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
 
     reload() {
       const nextProfiles = loadAllProfiles();
-      const { rails, failures } = compileRailDir(opts.railsDir, { profiles: nextProfiles });
+      const { rails, failures } = compileRailDir(opts.railsDir, compileOpts(nextProfiles));
       const next = railHashes(rails);
       const added = [...next.keys()].filter((n) => !hashes.has(n));
       const changed = [...next.keys()].filter((n) => hashes.has(n) && hashes.get(n) !== next.get(n));

@@ -184,7 +184,7 @@ function registerDraftCheck(draft: Command): void {
     .option('--drafts <dir>', 'authoring bundles directory', 'drafts')
     .option('--baseline', "check the recorder's baseline draft instead")
     .option('--rails <dir>', 'rails directory the rail will go into (its site table is checked)', 'rails')
-    .option('--no-profiles', 'skip auth profile checks (R11)')
+    .option('--no-profiles', 'skip auth profile checks (R11 / R23)')
     .description('compile, static checks, and grounding against the recording (run by the authoring agent)')
     .action((name: string, opts: { drafts: string; rails: string; baseline?: boolean; profiles: boolean }) => {
       const c = checkDraft(name, {

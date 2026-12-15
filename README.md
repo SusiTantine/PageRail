@@ -214,6 +214,8 @@ pagerail draft accept wp_my_draft
 
 执行 rail 时默认会打开浏览器窗口，你能看着每次调用的操作过程；想让它在后台运行，在 `args` 末尾加上 `"--headless"`。
 
+还没运行过 `pagerail login` 也可以先配好 MCP：服务照常启动、列出全部 tool，只在启动日志里提示哪些 profile 还没有。调用需要登录的 rail 时，Agent 会收到"尚未登录"和要运行的 `pagerail login` 命令；登录完成后直接重试即可，不用重启服务。
+
 需要通过代理访问网站时，在同一段配置里加上 `env`（录制、试跑、登录也用同样的环境变量）：
 
 ```json

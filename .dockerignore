@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.github
+.local
+drafts
+demo
+experiments
+test
+docs
+skills
+*.log

@@ -408,7 +408,7 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 
 ### 4.4 MCP Adapter
 
-- 传输：**stdio**。不监听任何网络端口。
+- 传输：**stdio**。不监听任何网络端口。客户端关闭 stdin 或发来 SIGINT / SIGTERM 时，服务停止监听 rails 目录、关闭浏览器和状态库，然后退出，不残留进程。
 - 使用 SDK 的**低层 `Server`**，自行处理 `tools/list` 与 `tools/call`：高层 `McpServer.registerTool` 只接受 Zod schema，而 rail 的 schema 是 JSON Schema。
 - 启动时编译 `rails/` 下所有 rail；任何 rail 有 error 则启动失败（不允许"部分加载"导致工具集悄悄变化）。
 - 每个 rail 注册为一个 tool：

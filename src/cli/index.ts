@@ -116,17 +116,18 @@ browserOptions(program.command('mcp'))
         + (r.expiredApprovals ? `; ${r.expiredApprovals} approval(s) of changed/removed rails expired` : ''));
       void server.setRails(r.rails);
     });
-    let closing = false;
-    const shutdown = async () => {
-      if (closing) return;
-      closing = true;
+    // one cleanup however often it is asked for: a client may close stdin and then also send SIGTERM
+    let closing: Promise<void> | undefined;
+    const shutdown = () => (closing ??= Promise.resolve().then(async () => {
       stopWatching();
       await server.close().catch(() => {});
       await rt.close();
-    };
+    }));
     server.onclose = () => void shutdown();
     process.once('SIGINT', () => void shutdown().then(() => process.exit(0)));
     process.once('SIGTERM', () => void shutdown().then(() => process.exit(0)));
+    // the client is gone once stdin ends; the SDK's stdio transport does not watch for that
+    process.stdin.once('end', () => void shutdown().then(() => process.exit(0)));
     await server.connect(new StdioServerTransport());
     log(`serving ${rt.rails.length} rail(s): ${rt.rails.map((r) => r.doc.name).join(', ')}`);
   });

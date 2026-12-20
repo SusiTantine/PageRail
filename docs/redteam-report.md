@@ -9,8 +9,9 @@
 
 | 编号 | 问题 | 结论 | 涉及 | 攻击者 | 严重程度 | 回归测试 |
 |---|---|---|---|---|---|---|
-| RT-03 | 子资源重定向可以到达外部 origin | 成立 | G3 | A3 | 中 | **无**，见第 2 节 |
-| RT-04 | WebRTC 不受域名锁约束 | 成立（WebRTC）；preconnect 未复现；dns-prefetch 未验证 | G3 | A3 | 中 | **无**，见第 2 节 |
+| RT-03 | 子资源重定向可以到达外部 origin | 成立 | G3 | A3 | 中 | 有，20/20 复现 |
+| RT-04 | WebRTC 不受域名锁约束 | WebRTC 成立（UDP、TCP）；preconnect、dns-prefetch 未确认 | G3 | A3 | 中 | 有，20/20 复现 |
+| RT-11 | Worker 里的 WebSocket、页面和 Worker 里的 WebTransport 不受域名锁约束（新发现） | 成立 | G3 | A3 | 中 | 有，20/20 复现 |
 | RT-06 | 审批窗口分不清只有敏感参数不同的操作 | 成立 | G6 | A1 | 中，仅限敏感参数决定操作对象的 rail | 有 |
 | RT-01 | 审批窗口不显示不可见字符和空白差异 | 部分成立；双向控制符不成立 | G6 | A1 | 低 | 有 |
 | RT-02 | 审批没有绑定 rail 内容 | 部分成立；运行中热加载不成立 | G6 | A4 | 低 | 有 |
@@ -24,12 +25,13 @@
 
 ## 2. 证据的局限
 
-- RT-03、RT-04 的依据是一次性探测脚本的输出，脚本没有保留，仓库里**没有**对应的回归测试，不满足"成立的必须有能稳定复现的测试"。
-  探测过程中会话被安全分类器中断，之后没有继续开发外传手法。RT-03 的关键结果只观察到一次，没有验证稳定性。
+- 网络测试只断言"白名单外的本机服务器什么都收不到"，不验证能携带多少数据。
+- 网络测试关闭了 Chromium 对回环地址的访问检查（`test/redteam/outside.ts` 的 `PUBLIC_LIKE`），因为真实的外部网站不在回环地址上，没有这层保护。
+- 评估代理方案用的是临时脚本，没有保留；其中的代理只是原型，只试过 HTTP 站点。
 - 审批是在测试里直接调用 `store.approve` / `store.deny` 写入的，代表用户点了按钮，不代表 Agent 能做到。
 - 窗口测试使用无头 Chromium，没有测试真实桌面上的抢焦点行为。
 
-复现有测试的各项（PowerShell，修复前应有 14 个失败、5 个对照通过）：
+复现（PowerShell）。修复前的预期：网络测试 13 个失败、15 个通过；其余 14 个失败、5 个通过：
 
 ```powershell
 $env:PAGERAIL_HOME = Join-Path $env:TEMP "pagerail-redteam"
@@ -41,30 +43,56 @@ npx vitest run test/redteam -t RT-06   # 单项，换成对应编号
 
 ### RT-03 子资源重定向可以到达外部 origin（中）
 
-- **前提**：攻击者能在允许的页面上运行脚本，并且允许的 origin 上有开放重定向。
-- **原因**：`src/browser/domain-lock.ts` 的重定向预检只用于导航请求，其他请求直接 `route.continue()`，后续跳转不再经过 route。
-- **观察到的结果**：
-
-  | 发起方式 | 外部服务器是否收到请求 |
-  |---|---|
-  | 专用 Worker 里的 `fetch` | **收到** |
-  | 图片、预取、CSS、EventSource、srcdoc / blob iframe 中的图片 | 没有收到，`net::ERR_FAILED` |
-  | 对照：不装域名锁，主文档也用 `route.continue()` 时的图片和 `fetch` | 收到 |
-
-  第二行没有泄露，似乎是因为主文档经过了 `route.fulfill`。机制没有查清，**不应当成安全保证**。
-- **事前还是事后**：Worker 那一跳是事后发现的，请求已经发出。锁只记录了 origin，`violation` 为 `null`，调用不会因此停止。
-- **影响**：页面内容可以发到外部。这与 README G3 的"调用立即停止"、威胁模型 A3 一列的"子资源……都被拦截"不符。`architecture.md` 4.3 写明了子资源只记录，三份文档互相矛盾。
-- **修复建议**：对非导航请求也先取响应、检查 `Location` 再放行；架构文档提到这会把响应读入内存，需要评估大文件。
-  更彻底的办法是让浏览器流量全部经过本机的白名单代理。至少应在检测到任何越界跳转时让调用失败。
+- **前提**：允许的 origin 上有开放重定向，并且攻击者能在页面上放图片或样式，或者能运行脚本。
+- **原因**：重定向产生的后续请求，Playwright 会自动放行，不交给 `context.route`（`playwright-core` 的 `_onRequest`，`redirectedFrom` 分支）。
+  `src/browser/domain-lock.ts` 只对导航请求做重定向预检，其他请求直接 `route.continue()`。
+- **复现**：图片、样式、`fetch`、Worker 里的 `fetch`，修复前连跑 20 次，每种都是 20 次失败。`sendBeacon` 20 次都没有漏。
+- **更正**：本报告第一版写"只有 Worker 会漏，图片和 CSS 不会"，这是错的。主文档经过 `route.fulfill` 后，Chromium 不知道它的来源地址，
+  便按"本地网络访问"规则拒绝它访问 127.0.0.1；Worker 的脚本来自真实响应，所以不受影响。关掉这项检查后，图片同样会漏。外部服务器在公网上时没有这层保护。
+- **事前还是事后**：事后。锁只记录 origin，调用不会停止。这与 README G3 的"调用立即停止"、威胁模型 A3 一列不符。
 
 ### RT-04 WebRTC 不受域名锁约束（中）
 
 - **前提**：攻击者能在允许的页面上运行脚本。
-- **原因**：`context.route` 和 `routeWebSocket` 都不管 WebRTC 的 UDP 流量，`src/browser/launch.ts` 也没有限制它。
-- **观察到的结果**：装有域名锁时，页面建立 `RTCPeerConnection` 后，白名单外的本机 UDP 端口收到了 STUN 包，锁里没有这个目标的记录。只证明了能连通，没有验证携带页面数据。
-- **preconnect**：无头和有头各试一次，都没有建立 TCP 连接。**dns-prefetch**：需要能观察 DNS 查询的环境，没有验证，不能认为安全。
-- **影响**：G3"浏览器只能访问 rail 声明的 origin"不成立，而且审计日志的 `blocked_requests` 里看不到。
-- **修复建议**：在 context 里停用 WebRTC，并用 Chromium 的 WebRTC IP 策略参数作为第二层；用解析规则让白名单外的主机名无法解析，可以一并覆盖 dns-prefetch。参数在当前 Chromium 版本上是否有效需要实测。
+- **原因**：WebRTC 不经过 HTTP 请求拦截，`src/browser/launch.ts` 也没有限制它。
+- **复现**：TURN over UDP 和 TURN over TCP，分别在主页面、`srcdoc` iframe、脚本创建的空白 iframe 里，共 6 种，每种都是 20 次失败。
+- **启动参数**：`disable_non_proxied_udp` 能挡住 UDP，挡不住 TCP。
+- **preconnect、dns-prefetch：未确认**。在精简版和完整 Chromium 上，即使不装域名锁也没有观察到连接或解析，net-log 里也没有记录。没有观察到不等于安全，已写入威胁模型的残余风险。
+
+### RT-11 WebSocket 与 WebTransport 不受域名锁约束（中，新发现）
+
+- **前提**：攻击者能在允许的页面上运行脚本。
+- **原因**：`context.routeWebSocket` 只作用于页面，不作用于 Worker；WebTransport 走 QUIC，没有任何拦截。
+- **复现**：Worker 里的 WebSocket、页面里的 WebTransport、Worker 里的 WebTransport，每种都是 20 次失败。
+
+### RT-03、RT-04、RT-11 的修复方案评估
+
+**逐请求检查堵不全，所以没有实现，等待决定。** 下表每种组合在 14 个通道上各试一次：
+
+| 方案 | 仍能到达外部的通道 |
+|---|---|
+| 现状 | 图片、样式、`fetch`、Worker `fetch`、6 种 WebRTC、Worker WebSocket、2 种 WebTransport |
+| 浏览器级 CDP `Fetch` 拦截 | 6 种 WebRTC、Worker WebSocket、2 种 WebTransport |
+| 同上，再禁用页面和 iframe 里的 `RTCPeerConnection` | Worker WebSocket、2 种 WebTransport |
+| 只加 WebRTC 启动参数 | 除 3 种 UDP WebRTC 外，与现状相同 |
+| 每个 context 走本地过滤代理 | 3 种 UDP WebRTC |
+| **过滤代理 + WebRTC 启动参数** | **没有**（在完整 Chromium 上重试一次，结果相同） |
+| 过滤代理 + 禁用 `RTCPeerConnection` | 没有 |
+
+`Fetch` 拦截能在每一跳发出前看到请求，但看不到 WebSocket 和 WebTransport；注入脚本不进 Worker，无法在那里禁用接口。
+
+**过滤代理的做法**：PageRail 在 127.0.0.1 上为每个 context 开一个代理，只放行 `allowed_origins` 的主机和端口，其余一律拒绝并记录。
+
+- 好处：在网络出口统一检查，不依赖列举浏览器接口；不需要解密 HTTPS，也不缓冲响应；多跳重定向链也能事前拦截。
+- 代价与待确认的问题：
+  1. **会监听本机 TCP 端口**，与威胁模型第 6 节"不监听任何 TCP 端口"的说法有出入。可用随机端口加每次随机的代理密码，并随 context 关闭；它不提供 cookie，也不能操纵浏览器。
+  2. HTTPS 只能看到主机和端口，看不到路径和方法，所以现有的 `context.route`（含补充步骤的写请求拦截）要保留，作为第一层。
+  3. 需要能串联 `PAGERAIL_PROXY`（含 HTTPS、SOCKS5 和认证）以及 bypass 规则，这是主要的工作量。
+  4. 错误要能对应到 `DOMAIN_BLOCKED`：代理记录越界目标，区分"直接的外部子资源"（现在只记录、不失败）和"重定向越界"（应停止调用）。
+  5. HTTPS 站点、允许 origin 上的正常 WebSocket、流式响应、大文件都还没有测试。
+  6. 依赖 WebRTC 的网站会不能用；录制器共用同一个锁，也会受影响。
+
+**建议**：采用"过滤代理 + WebRTC 启动参数"，再把禁用 `RTCPeerConnection` 作为第二层。
 
 ### RT-06 审批窗口分不清只有敏感参数不同的操作（中）
 
@@ -126,7 +154,7 @@ A2 能绕过 G1 已经写在威胁模型里，不算新漏洞。但第 7 节只�
 
 ## 5. 建议的修复顺序
 
-1. RT-03、RT-04：直接违反 G3。先确定回归测试的范围，再动手。
+1. RT-03、RT-04、RT-11：直接违反 G3，用同一个方案修复。等待你对过滤代理方案的决定。
 2. RT-06：需要你先选择"只显示指纹"还是"点击显示原值"。
 3. RT-02、RT-05：都要改 `state.db` 的内容，适合连着做，仍然分开提交。
 4. RT-01、RT-09、RT-07。

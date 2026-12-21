@@ -18,9 +18,9 @@
  * 32 bytes, base64.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { stateKey, writeOwnerOnly } from './local-key.js';
 import { paths } from './paths.js';
 import type { AuthProfile } from './profiles.js';
 import { snakeFileName } from '../spec/template.js';
@@ -29,9 +29,6 @@ export interface StorageState {
   cookies: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' }>;
   origins: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>;
 }
-
-const SERVICE = 'pagerail';
-const ACCOUNT = 'storage-state-key';
 
 interface Envelope {
   v: 1;
@@ -58,27 +55,6 @@ export function filterState(state: StorageState, origins: readonly string[]): St
   };
 }
 
-async function key(): Promise<Buffer> {
-  const fromEnv = process.env.PAGERAIL_STATE_KEY;
-  if (fromEnv) {
-    const k = Buffer.from(fromEnv, 'base64');
-    if (k.length !== 32) throw new Error('PAGERAIL_STATE_KEY 须为 32 字节的 base64');
-    return k;
-  }
-  let entry: { getPassword(): string | null; setPassword(p: string): void };
-  try {
-    const { Entry } = await import('@napi-rs/keyring');
-    entry = new Entry(SERVICE, ACCOUNT);
-    const existing = entry.getPassword();
-    if (existing) return Buffer.from(existing, 'base64');
-  } catch (e) {
-    throw new Error(`无法使用系统凭据存储保存登录态的加密密钥（${(e as Error).message}）；没有凭据存储的环境可以设置 PAGERAIL_STATE_KEY（32 字节 base64）`);
-  }
-  const k = randomBytes(32);
-  entry.setPassword(k.toString('base64'));
-  return k;
-}
-
 export function encryptState(state: StorageState, k: Buffer): Envelope {
   const iv = randomBytes(12);
   const c = createCipheriv('aes-256-gcm', k, iv);
@@ -93,35 +69,11 @@ export function decryptState(env: Envelope, k: Buffer): StorageState {
   return JSON.parse(Buffer.concat([d.update(Buffer.from(env.data, 'base64')), d.final()]).toString('utf8')) as StorageState;
 }
 
-/** Owner-only access: 0600, and on Windows an ACL for the current user alone (best effort). */
-function restrictToOwner(file: string): void {
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* not supported on every platform */
-  }
-  if (process.platform === 'win32' && process.env.USERNAME) {
-    try {
-      execFileSync('icacls', [file, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore', windowsHide: true });
-    } catch {
-      /* keep the default ACL */
-    }
-  }
-}
-
-function writeOwnerOnly(file: string, content: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, content, { mode: 0o600 });
-  restrictToOwner(tmp);
-  renameSync(tmp, file);
-}
-
 /** Encrypt and save the login state of a profile, keeping only what `origin` uses. Returns the file. */
 export async function saveProfileState(name: string, state: StorageState, origin: string): Promise<{ file: string; cookies: number }> {
   const kept = filterState(state, [origin]);
   const file = paths.profileState(name);
-  writeOwnerOnly(file, JSON.stringify(encryptState(kept, await key())));
+  writeOwnerOnly(file, JSON.stringify(encryptState(kept, stateKey())));
   const legacy = paths.profileStateLegacy(name);
   if (existsSync(legacy)) rmSync(legacy, { force: true });
   return { file, cookies: kept.cookies.length };
@@ -156,11 +108,11 @@ export async function resolveStorageState(path: string, origins?: readonly strin
     const state = JSON.parse(readFileSync(path, 'utf8')) as StorageState;
     // keep the whole state: the profile's origin is not known here, the per-call filter below still applies
     mkdirSync(dirname(paths.profileState(m[1])), { recursive: true });
-    writeOwnerOnly(paths.profileState(m[1]), JSON.stringify(encryptState(state, await key())));
+    writeOwnerOnly(paths.profileState(m[1]), JSON.stringify(encryptState(state, stateKey())));
     rmSync(path, { force: true });
     return origins ? filterState(state, origins) : state;
   }
   if (!path.endsWith('.enc')) return path;
-  const state = decryptState(JSON.parse(readFileSync(path, 'utf8')) as Envelope, await key());
+  const state = decryptState(JSON.parse(readFileSync(path, 'utf8')) as Envelope, stateKey());
   return origins ? filterState(state, origins) : state;
 }

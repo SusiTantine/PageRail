@@ -6,6 +6,7 @@ import { authOf } from './local/auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions, type ProfileResolver } from './gateway/gateway.js';
+import { hashKey } from './local/local-key.js';
 import { paths } from './local/paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
@@ -124,7 +125,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     profileResolver(() => profiles),
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
-    { ...opts.gateway },
+    { hashKey: (known) => hashKey(known), ...opts.gateway },
   );
 
   const rt: Runtime = {

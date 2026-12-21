@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -37,5 +37,16 @@ export function canonicalJson(v: unknown): string {
   };
   return JSON.stringify(norm(v));
 }
+
+/** Marks a keyed hash; older versions stored the bare SHA-256 (store.ts upgrades those). */
+export const KEYED = 'h1:';
+
+/**
+ * Keyed hash of parameters. A bare hash of a phone number or a PIN can be found by trying every value; this
+ * one only with the key of this machine (local/local-key.ts). It is an HMAC of the SHA-256, so the bare
+ * hashes in an older state.db can be converted without knowing the parameters.
+ */
+export const keyedHash = (key: Buffer, s: string) => rekey(key, sha256(s));
+export const rekey = (key: Buffer, bare: string) => KEYED + createHmac('sha256', key).update(bare).digest('hex');
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

@@ -70,6 +70,48 @@ describe('RT-05 the audit log does not give sensitive parameters away', () => {
       .find((pin) => sha256(canonicalJson({ ...line.params, pin })) === line.params_hash);
     expect(found).toBeUndefined();
   });
+
+  it('RT-05: nor from state.db, where the duplicate key covers the same values', async () => {
+    await w.serve(mkRail('demo_create', 'write', {
+      params: { type: 'object', required: ['title', 'pin'], properties: { title: { type: 'string', maxLength: 50 }, pin: { type: 'string', maxLength: 50, 'x-sensitive': true } } },
+      idempotency: { key: ['{{pin}}'], window: '10m' },
+    }))('demo_create', { title: 'x', pin: '4821' });
+    const row = w.store.db.prepare('SELECT params_hash, key_hash FROM calls').get() as { params_hash: string; key_hash: string };
+    const bare = [sha256(canonicalJson({ title: 'x', pin: '4821' })), sha256(JSON.stringify(['demo_create', '4821']))];
+    for (const h of bare) expect(Object.values(row).join()).not.toContain(h);
+    // and the hash is not just a hash of the bare hash
+    for (const h of bare) expect(Object.values(row).join()).not.toContain(sha256(h));
+  });
+
+  const dup = () => mkRail('demo_create', 'write', { idempotency: { key: ['{{title}}'], window: '10m' } });
+  it('RT-05: calls and denials recorded by an older version still count after the upgrade', async () => {
+    const now = Date.now();
+    const db = w.store.db;
+    const params = (title: string) => sha256(canonicalJson({ title }));
+    const key = (title: string) => sha256(JSON.stringify(['demo_create', title]));
+    db.prepare(`INSERT INTO calls (call_id, rail, key_hash, params_hash, state, enqueued_at, ended_at, origin) VALUES ('old', 'demo_create', ?, ?, 'succeeded', ?, ?, 'mcp')`)
+      .run(key('done'), params('done'), now, now);
+    db.prepare(`INSERT INTO approvals (id, rail, params_hash, params_preview, reasons, status, created_at, decided_at, expires_at) VALUES ('OLD', 'demo_create', ?, '{}', '[]', 'denied', ?, ?, ?)`)
+      .run(params('refused'), now, now, now + 1e6);
+    const call = w.serve(dup());
+    expect((await call('demo_create', { title: 'done' })).error?.code).toBe('COLLISION_PENDING');
+    expect((await call('demo_create', { title: 'refused' })).error?.code).toBe('APPROVAL_DENIED');
+    const left = JSON.stringify([db.prepare('SELECT * FROM calls').all(), db.prepare('SELECT * FROM approvals').all()]);
+    for (const h of [params('done'), key('done'), params('refused')]) expect(left).not.toContain(h);
+  });
+
+  it('RT-05: a duplicate is still recognized after a restart', async () => {
+    await w.serve(dup())('demo_create', { title: 'a' });
+    expect((await w.serve(dup())('demo_create', { title: 'a' })).error?.code).toBe('COLLISION_PENDING');
+  });
+
+  it('RT-05: with another key nothing runs, instead of forgetting the earlier calls', async () => {
+    await w.serve(dup())('demo_create', { title: 'a' });
+    for (const hashKey of [() => Buffer.alloc(32, 1), () => null]) {
+      expect((await w.serveWith({ hashKey }, dup())('demo_create', { title: 'a' })).error?.code).toBe('CONFIG_INVALID');
+    }
+    expect(w.exec.ran).toHaveLength(1);
+  });
 });
 
 describe('RT-07 a repeat that looks the same is treated as a repeat', () => {

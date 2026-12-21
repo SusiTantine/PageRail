@@ -6,6 +6,8 @@ import type { ApprovalReason } from '../errors.js';
 import type { ApprovalRow, CallRow, CallState, Db } from './db.js';
 import { IN_FLIGHT } from './db.js';
 import type { Risk } from '../spec/types.js';
+import { KEYED, rekey } from '../gateway/ids.js';
+import { keyId } from '../local/local-key.js';
 
 export interface StoreOptions {
   /** Lease validity; holders renew well before it expires. */
@@ -54,6 +56,38 @@ export class Store {
     opts: Partial<StoreOptions> = {},
   ) {
     this.opts = { ...DEFAULT_STORE_OPTIONS, ...opts };
+  }
+
+  /**
+   * The key this state.db's parameter hashes were made with, chosen by `find` from its id (null: none yet).
+   * Bare hashes left by an older version are converted, so earlier calls still count as duplicates.
+   * Undefined when the key is not available: nothing recorded could be recognized any more.
+   */
+  useHashKey(find: (known: string | null) => Buffer | null): Buffer | undefined {
+    let converted = 0;
+    const key = this.db.transaction((): Buffer | undefined => {
+      const row = this.db.prepare(`SELECT value FROM meta WHERE name = 'hash_key_id'`).get() as { value: string } | undefined;
+      const k = find(row?.value ?? null);
+      if (!k || (row && row.value !== keyId(k))) return undefined;
+      if (!row) this.db.prepare(`INSERT INTO meta (name, value) VALUES ('hash_key_id', ?)`).run(keyId(k));
+      for (const table of ['calls', 'approvals']) for (const column of ['params_hash', 'key_hash']) {
+        const bare = this.db.prepare(`SELECT DISTINCT ${column} AS h FROM ${table} WHERE ${column} IS NOT NULL AND substr(${column}, 1, ${KEYED.length}) <> '${KEYED}'`).all() as Array<{ h: string }>;
+        const update = this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`);
+        for (const { h } of bare) converted += update.run(rekey(k, h), h).changes;
+      }
+      return k;
+    }).immediate();
+    if (converted) this.flushLog();
+    return key;
+  }
+
+  /** Empty the write-ahead log, which still holds the previous content of changed rows. Best effort. */
+  private flushLog(): void {
+    try {
+      this.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      /* another process is reading: a later checkpoint does it */
+    }
   }
 
   // ------------------------------------------------------------------ calls

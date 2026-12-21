@@ -104,6 +104,11 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE INDEX IF NOT EXISTS approvals_by_params ON approvals (rail, params_hash, status);
 
+CREATE TABLE IF NOT EXISTS meta (
+  name  TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rate_events (
   rail TEXT NOT NULL,
   at   INTEGER NOT NULL,
@@ -118,6 +123,7 @@ export function openDb(file: string): Database.Database {
   db.pragma('journal_mode = WAL');
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
+  db.pragma('secure_delete = ON'); // what is replaced or removed is overwritten, not left in free pages
   db.exec(SCHEMA);
   migrate(db);
   return db;

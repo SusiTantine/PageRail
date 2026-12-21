@@ -14,6 +14,8 @@ export const paths = {
   /** Plaintext login state written by older versions; encrypted and removed on first use. */
   profileStateLegacy: (name: string) => join(pagerailHome(), 'profiles', `${name}.state.json`),
   stateDb: () => join(pagerailHome(), 'state.db'),
+  /** Key of the parameter hashes when there is no credential store (local-key.ts). */
+  localKey: () => join(pagerailHome(), 'local.key'),
   auditDir: () => join(pagerailHome(), 'audit'),
   tracesDir: () => join(pagerailHome(), 'traces'),
   /** Authoritative copies of recordings (the workspace copy given to the authoring agent may be edited). */

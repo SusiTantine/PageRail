@@ -12,7 +12,7 @@
  */
 import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
-import { escapeUnsafe } from '../display.js';
+import { DISPLAY_LEGEND, displayText, escapeUnsafe } from '../display.js';
 import type { CompiledRail } from '../spec/compile.js';
 import { launchBrowser } from '../browser/launch.js';
 
@@ -99,9 +99,9 @@ body{font:15px/1.6 system-ui,sans-serif;margin:24px auto;max-width:960px;color:#
 h1{font-size:22px;margin:0 0 8px}h2{font-size:17px;margin:20px 0 6px}
 .risk{padding:10px 14px;border-radius:6px;margin:12px 0;background:#fff4e6;border:1px solid #e8590c}
 .risk.read{background:#ebfbee;border-color:#2b8a3e}.risk.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
-table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all}
+table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all;white-space:pre-wrap}
 td:first-child{width:200px;color:#555}
-ol{padding-left:0;list-style:none}li{margin:4px 0;padding:4px 8px;border-left:3px solid #ddd}li.strong{border-left-color:#c92a2a;background:#fff5f5}
+ol{padding-left:0;list-style:none}li{white-space:pre-wrap;margin:4px 0;padding:4px 8px;border-left:3px solid #ddd}li.strong{border-left-color:#c92a2a;background:#fff5f5}
 .fact{color:#555;font-size:13px;margin-left:12px}
 pre{background:#f8f9fa;border:1px solid #eee;padding:8px;overflow:auto;font-size:13px;line-height:1.45;margin:6px 0}
 pre span{display:block;white-space:pre}pre .add{background:#d3f9d8}pre .del{background:#ffe3e3}
@@ -114,7 +114,7 @@ pre span{display:block;white-space:pre}pre .add{background:#d3f9d8}pre .del{back
 <h1 id="title"></h1>
 <div>站点：<b id="origins"></b>　发起方：<span id="by"></span></div>
 <div id="risk" class="risk"></div>
-<p class="muted">这里显示的都是 PageRail 自己记录和计算的内容（rail 原文、改动、录制时每一步实际发出的请求、风险下限），不包含 Agent 写的说明。确认无误再点“启用”。</p>
+<p class="muted">这里显示的都是 PageRail 自己记录和计算的内容（rail 原文、改动、录制时每一步实际发出的请求、风险下限），不包含 Agent 写的说明。确认无误再点“启用”。${DISPLAY_LEGEND}</p>
 <h2>参数</h2><table id="params"></table>
 <div id="steps-box"><h2>步骤</h2><ol id="steps"></ol></div>
 <div id="warn-box"><h2>warning</h2><ul id="warnings" class="warn"></ul></div>
@@ -170,21 +170,21 @@ export async function confirmRail(review: RailReview, opts: RailConfirmOptions =
     ? review.source.split('\n').map((line) => [' ', line])
     : lineDiff(review.previous, review.source).map((d) => [d.op, d.line]);
   const data = {
-    title: `${review.previous === undefined ? '启用' : '替换'} rail「${doc.name}」`,
-    origins: doc.allowed_origins.join('、'),
+    title: `${review.previous === undefined ? '启用' : '替换'} rail「${displayText(doc.name)}」`,
+    origins: doc.allowed_origins.map(displayText).join('、'),
     by: review.startedBy === 'agent' ? 'Agent（需要你在这里确认）' : '终端',
     risk: doc.risk,
     riskText: RISK_TEXT[doc.risk] ?? doc.risk,
     params: Object.entries(doc.params.properties).map(([k, p]) => [
-      escapeUnsafe(k),
-      escapeUnsafe(`${JSON.stringify(p)}${doc.params.required?.includes(k) ? '，必填' : ''}${sensitive.has(k) ? '，敏感' : ''}`),
+      displayText(k),
+      displayText(`${JSON.stringify(p)}${doc.params.required?.includes(k) ? '，必填' : ''}${sensitive.has(k) ? '，敏感' : ''}`),
     ]),
-    steps: review.steps?.map((s) => ({ text: escapeUnsafe(s.text), facts: s.facts.map(escapeUnsafe), strong: !!s.strong })),
-    warnings: (review.warnings ?? []).map(escapeUnsafe),
-    notes: (review.notes ?? []).map(escapeUnsafe),
+    steps: review.steps?.map((s) => ({ text: displayText(s.text), facts: s.facts.map(displayText), strong: !!s.strong })),
+    warnings: (review.warnings ?? []).map(displayText),
+    notes: (review.notes ?? []).map(displayText),
     diff: review.previous !== undefined,
     lines: lines.map(([op, line]) => [op, escapeUnsafe(line ?? '')]),
-    floor: review.floor ? { risk: escapeUnsafe(review.floor.risk), reasons: review.floor.reasons.map(escapeUnsafe) } : null,
+    floor: review.floor ? { risk: displayText(review.floor.risk), reasons: review.floor.reasons.map(displayText) } : null,
     skeleton: review.skeleton === undefined ? null : lineDiff(review.skeleton.built, review.skeleton.agent).map((x) => [x.op, escapeUnsafe(x.line)]),
   };
 

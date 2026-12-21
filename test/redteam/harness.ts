@@ -33,10 +33,11 @@ export function mkRail(name: string, risk: 'write' | 'destructive', extra: Recor
 /** Records the first step of every rail it is asked to run; touches no network. */
 export class RecordingExecutor implements RailExecutor {
   ran: string[] = [];
+  data: Record<string, unknown> = {};
   async run(input: ExecInput, ctl: ExecControl): Promise<ExecResult> {
     this.ran.push(String((input.rail.doc.steps[0] as { goto?: unknown }).goto));
     if (!ctl.onCommitting()) throw new Error('lease lost');
-    return { ok: true, data: {}, committed: true, stepsDone: 2, blockedRequests: [] };
+    return { ok: true, data: this.data, committed: true, stepsDone: 2, blockedRequests: [] };
   }
 }
 

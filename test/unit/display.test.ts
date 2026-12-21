@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayJson, escapeUnsafe } from '../../src/display.js';
+import { displayJson, displayText, escapeUnsafe } from '../../src/display.js';
 import { normalizeApprovalId } from '../../src/gateway/ids.js';
 
 const cp = (...xs: number[]) => String.fromCodePoint(...xs);
@@ -11,6 +11,8 @@ describe('escapeUnsafe (approval prompt cannot be spoofed)', () => {
     ['zero-width space', `a${cp(0x200b)}b`, `a${BS}u200Bb`],
     ['ANSI escape', `${cp(0x1b)}[2J`, `${BS}u001B[2J`],
     ['line separator', `a${cp(0x2028)}b`, `a${BS}u2028b`],
+    ['no-break space', `a${cp(0xa0)}b`, `a${BS}u00A0b`],
+    ['Hangul filler', `a${cp(0x3164)}`, `a${BS}u3164`],
     ['tag character (astral)', `a${cp(0xe0041)}`, `a${BS}u{E0041}`],
   ])('%s', (_, input, expected) => {
     expect(escapeUnsafe(input)).toBe(expected);
@@ -18,6 +20,13 @@ describe('escapeUnsafe (approval prompt cannot be spoofed)', () => {
 
   it('keeps ordinary text, CJK and emoji', () => {
     expect(escapeUnsafe('标题 Title 😀')).toBe('标题 Title 😀');
+  });
+
+  it('displayText makes hidden white space visible and leaves single spaces alone', () => {
+    expect(displayText('a b')).toBe('a b');
+    expect(displayText(' a  b ')).toBe('␣a␣␣b␣');
+    expect(displayText('a\n\nb')).toBe('a↵\n↵\nb');
+    expect(displayText(42)).toBe('42');
   });
 
   it('displayJson escapes what JSON.stringify leaves raw', () => {

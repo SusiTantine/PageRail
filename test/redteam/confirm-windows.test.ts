@@ -19,13 +19,17 @@ async function review(sets: Array<Record<string, unknown>>, look: (p: Page, ids:
   const call = w.serve(mkRail('demo_delete', 'destructive'));
   const ids: string[] = [];
   for (const s of sets) ids.push((await call('demo_delete', s)).approval!.id);
+  await open((p) => look(p, ids));
+}
+/** Open the review window on what is pending. */
+async function open(look: (p: Page) => Promise<void>): Promise<void> {
   let opened!: (p: Page) => void;
   const page = new Promise<Page>((res) => (opened = res));
   const done = reviewApprovals(w.store, { headless: true, lingerMs: 0, onPage: opened });
   const p = await page;
   try {
     await p.locator('[data-item]').first().waitFor();
-    await look(p, ids);
+    await look(p);
   } finally {
     await p.close();
     await done;
@@ -52,6 +56,18 @@ describe('approval window', () => {
   it('RT-01: values that differ only in white space look different', async () => {
     await review([{ title: 'a b' }, { title: 'a  b' }], async (p, [a, b]) => {
       expect(await paramsOf(p, a!)).not.toBe(await paramsOf(p, b!));
+    });
+  });
+
+  it('RT-01: the result of the earlier call (text from the website) is escaped too', async () => {
+    const call = w.serve(mkRail('demo_create', 'write'));
+    w.exec.data = { note: `x${RLO}y` };
+    await call('demo_create', { title: 't' });
+    const id = (await call('demo_create', { title: 't' })).approval!.id;
+    await open(async (p) => {
+      const text = await p.locator(`[data-item="${id}"] li`).innerText();
+      expect(text).toContain('202E');
+      expect(text).not.toMatch(/\p{Cf}/u);
     });
   });
 

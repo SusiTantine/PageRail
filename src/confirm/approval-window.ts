@@ -17,6 +17,7 @@ import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
 import type { ApprovalRow } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { launchBrowser } from '../browser/launch.js';
+import { DISPLAY_LEGEND, displayText } from '../display.js';
 
 export interface ReviewOptions {
   channel?: string;
@@ -62,7 +63,6 @@ const REASON_LABEL: Record<string, string> = {
 const REASON_SHORT: Record<string, string> = { destructive: '破坏性操作', collision: '重复操作' };
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : '-');
-const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 
 const PAGE = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>PageRail 待审批操作</title>
 <style>
@@ -74,9 +74,9 @@ h1{font-size:22px;margin:0 0 8px}
 .item h2{font-size:16px;margin:0 0 6px}
 .reason{display:inline-block;padding:1px 8px;border-radius:4px;background:#fff4e6;border:1px solid #e8590c;font-size:13px;margin-right:6px}
 .reason.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
-table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all}
+table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all;white-space:pre-wrap}
 td:first-child{width:160px;color:#555;white-space:nowrap}
-ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
+ul{margin:4px 0;padding-left:20px}li{word-break:break-all;white-space:pre-wrap}
 .muted{color:#777;font-size:13px}.notice{color:#c92a2a;font-weight:600;margin:6px 0}
 .choices button{font:inherit;padding:4px 14px;margin-right:8px;cursor:pointer;border-radius:6px;border:1px solid #aaa;background:#fff}
 .choices button.on.approve{background:#2b8a3e;color:#fff;border-color:#2b8a3e}
@@ -89,7 +89,7 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
 </style></head><body>
 <h1>待审批的操作</h1>
 <div class="summary" id="summary"></div>
-<p class="muted">逐条选择“同意”“拒绝”或“暂不处理”，然后点“提交”。同意的操作在 1 小时内有效，Agent 重试时才会真正执行；拒绝的操作 10 分钟内不会再被执行；暂不处理的下次审阅时会再出现。</p>
+<p class="muted">逐条选择“同意”“拒绝”或“暂不处理”，然后点“提交”。同意的操作在 1 小时内有效，Agent 重试时才会真正执行；拒绝的操作 10 分钟内不会再被执行；暂不处理的下次审阅时会再出现。${DISPLAY_LEGEND}</p>
 <div id="items"></div>
 <div class="bar">
   <button type="button" id="all-approve">全部同意</button><button type="button" id="all-deny">全部拒绝</button>
@@ -203,14 +203,14 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
         seen.set(a.id, conflicts.map((c) => c.call_id).sort());
         return {
           id: a.id,
-          rail: a.rail,
+          rail: displayText(a.rail),
           created: when(a.created_at),
           notice: notes.get(a.id) ?? '',
           reasons: reasons.map((r) => [r, REASON_LABEL[r] ?? r]),
-          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [k, shown(v)]),
+          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [displayText(k), displayText(v)]),
           collision: reasons.includes('collision'),
           conflicts: conflicts.map((c) =>
-            `${CALL_STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${c.data_json ? `，结果 ${c.data_json}` : ''}（调用 ${c.call_id}）`),
+            `${CALL_STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${c.data_json ? `，结果 ${displayText(c.data_json)}` : ''}（调用 ${c.call_id}）`),
         };
       });
       const summary = `共 ${rows.length} 项待审批：${[...counts].map(([r, n]) => `${REASON_SHORT[r] ?? r} ${n} 项`).join('，')}`;

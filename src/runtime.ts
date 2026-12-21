@@ -6,7 +6,7 @@ import { authOf } from './local/auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions, type ProfileResolver } from './gateway/gateway.js';
-import { hashKey } from './local/local-key.js';
+import { hashKey, sealValues } from './local/local-key.js';
 import { paths } from './local/paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
@@ -59,7 +59,9 @@ export interface Runtime {
 const processOwnerId = () => `${hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
 
 export function openStore(owner = processOwnerId()): Store {
-  return new Store(openDb(paths.stateDb()), owner);
+  const store = new Store(openDb(paths.stateDb()), owner);
+  store.recoverExpired(Date.now()); // also removes the encrypted values of approvals that expired meanwhile
+  return store;
 }
 
 /** Open the store for one command and close it afterwards, also when `fn` throws or its promise rejects. */
@@ -125,7 +127,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     profileResolver(() => profiles),
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
-    { hashKey: (known) => hashKey(known), ...opts.gateway },
+    { hashKey: (known) => hashKey(known), seal: (values, id) => sealValues(values, id), ...opts.gateway },
   );
 
   const rt: Runtime = {

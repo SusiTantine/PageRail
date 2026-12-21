@@ -54,6 +54,10 @@ export interface ApprovalRow {
   used_by: string | null;
   /** CompiledRail.contentHash the approval was asked for. */
   rail_hash: string | null;
+  /** Sensitive parameters, encrypted (local-key.ts); only while pending. */
+  sealed: string | null;
+  /** JSON string[]: the parameters `params_preview` hides. */
+  sensitive: string | null;
 }
 
 const SCHEMA = `
@@ -100,7 +104,9 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_at       INTEGER,
   expires_at       INTEGER NOT NULL,
   used_by          TEXT,
-  rail_hash        TEXT
+  rail_hash        TEXT,
+  sealed           TEXT,
+  sensitive        TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_by_params ON approvals (rail, params_hash, status);
 
@@ -138,6 +144,7 @@ function migrate(db: Database.Database): void {
       // open approvals do not say which content they were asked for: they have to be asked for again
       db.exec(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved')`);
     }
+    for (const c of ['sealed', 'sensitive']) if (!has(c)) db.exec(`ALTER TABLE approvals ADD COLUMN ${c} TEXT`);
   }).immediate();
 }
 

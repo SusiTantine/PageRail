@@ -17,10 +17,9 @@
  * Without a credential store (e.g. a headless Linux server), PAGERAIL_STATE_KEY can hold the key instead:
  * 32 bytes, base64.
  */
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { stateKey, writeOwnerOnly } from './local-key.js';
+import { type Envelope, decryptJson, encryptJson, stateKey, writeOwnerOnly } from './local-key.js';
 import { paths } from './paths.js';
 import type { AuthProfile } from './profiles.js';
 import { snakeFileName } from '../spec/template.js';
@@ -28,14 +27,6 @@ import { snakeFileName } from '../spec/template.js';
 export interface StorageState {
   cookies: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' }>;
   origins: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>;
-}
-
-interface Envelope {
-  v: 1;
-  alg: 'aes-256-gcm';
-  iv: string;
-  tag: string;
-  data: string;
 }
 
 /** Whether a cookie set for `domain` is sent to `host` (RFC 6265 domain match). */
@@ -55,19 +46,8 @@ export function filterState(state: StorageState, origins: readonly string[]): St
   };
 }
 
-export function encryptState(state: StorageState, k: Buffer): Envelope {
-  const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', k, iv);
-  const data = Buffer.concat([c.update(JSON.stringify(state), 'utf8'), c.final()]);
-  return { v: 1, alg: 'aes-256-gcm', iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') };
-}
-
-export function decryptState(env: Envelope, k: Buffer): StorageState {
-  if (env.v !== 1 || env.alg !== 'aes-256-gcm') throw new Error('不认识的登录态文件格式');
-  const d = createDecipheriv('aes-256-gcm', k, Buffer.from(env.iv, 'base64'));
-  d.setAuthTag(Buffer.from(env.tag, 'base64'));
-  return JSON.parse(Buffer.concat([d.update(Buffer.from(env.data, 'base64')), d.final()]).toString('utf8')) as StorageState;
-}
+export const encryptState = (state: StorageState, k: Buffer): Envelope => encryptJson(state, k);
+export const decryptState = (env: Envelope, k: Buffer): StorageState => decryptJson(env, k) as StorageState;
 
 /** Encrypt and save the login state of a profile, keeping only what `origin` uses. Returns the file. */
 export async function saveProfileState(name: string, state: StorageState, origin: string): Promise<{ file: string; cookies: number }> {

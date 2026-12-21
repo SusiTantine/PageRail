@@ -16,6 +16,7 @@ import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
 import type { ApprovalRow } from '../store/db.js';
 import type { Store } from '../store/store.js';
+import { openValues } from '../local/local-key.js';
 import { launchBrowser } from '../browser/launch.js';
 import { DISPLAY_LEGEND, displayText } from '../display.js';
 
@@ -26,6 +27,8 @@ export interface ReviewOptions {
   lingerMs?: number;
   /** Tests only: the window is always visible otherwise. */
   headless?: boolean;
+  /** Tests only: how the encrypted sensitive values are opened (default: local-key.ts). */
+  open?: (sealed: string | null, approvalId: string) => Record<string, unknown> | null;
   /** Tests only. */
   onPage?: (page: Page) => void;
 }
@@ -75,6 +78,7 @@ h1{font-size:22px;margin:0 0 8px}
 .reason{display:inline-block;padding:1px 8px;border-radius:4px;background:#fff4e6;border:1px solid #e8590c;font-size:13px;margin-right:6px}
 .reason.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
 table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all;white-space:pre-wrap}
+td button{font:inherit;padding:0 8px;cursor:pointer}
 td:first-child{width:160px;color:#555;white-space:nowrap}
 ul{margin:4px 0;padding-left:20px}li{word-break:break-all;white-space:pre-wrap}
 .muted{color:#777;font-size:13px}.notice{color:#c92a2a;font-weight:600;margin:6px 0}
@@ -115,6 +119,22 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all;white-space:pre-wrap}
   };
   $('all-approve').addEventListener('click', (e) => setAll(e, 'approve'));
   $('all-deny').addEventListener('click', (e) => setAll(e, 'deny'));
+  // a sensitive value: hidden until the person asks for it, fetched from PageRail only then
+  const value = (cell, id, name, v) => {
+    if (typeof v === 'string') { cell.textContent = v; return; }
+    if (!v.available) { cell.textContent = '此值已隐藏，无法核对（没有保存原值）'; cell.className = 'notice'; return; }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'reveal';
+    b.textContent = '此值已隐藏，点击查看';
+    b.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
+      const text = await window.__pagerailReveal(id, name);
+      if (text === null) { cell.textContent = '此值已隐藏，无法核对（没有保存原值）'; cell.className = 'notice'; }
+      else cell.textContent = text;
+    });
+    cell.appendChild(b);
+  };
   window.__pagerailShow = (d) => {
     $('summary').textContent = d.summary;
     const box = $('items');
@@ -136,7 +156,7 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all;white-space:pre-wrap}
       if (it.notice) div.appendChild(Object.assign(document.createElement('div'), { className: 'notice', textContent: it.notice }));
       const t = document.createElement('table');
       if (!it.params.length) t.insertRow().insertCell().textContent = '（没有参数）';
-      for (const [k, v] of it.params) { const r = t.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
+      for (const [k, v] of it.params) { const r = t.insertRow(); r.insertCell().textContent = k; value(r.insertCell(), it.id, k, v); }
       div.appendChild(t);
       if (it.collision) {
         div.appendChild(Object.assign(document.createElement('div'), { className: 'muted', textContent: '之前的相同操作（实时状态）：' }));
@@ -186,6 +206,13 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
   try {
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
     opts.onPage?.(page);
+    const open = opts.open ?? openValues;
+    /** Original values by approval, while it is pending. Never logged, never part of the result. */
+    const originals = (a: ApprovalRow | undefined) => (a?.status === 'pending' && involved.includes(a.id) ? open(a.sealed, a.id) : null);
+    await page.exposeFunction('__pagerailReveal', (id: string, name: string): string | null => {
+      const v = originals(store.getApproval(id));
+      return v && Object.hasOwn(v, name) ? displayText(v[name]) : null;
+    });
     await page.setContent(PAGE);
     const state = (text: string) =>
       page.evaluate((t) => (globalThis as unknown as { __pagerailState(s: string): void }).__pagerailState(t), text).catch(() => {});
@@ -200,6 +227,8 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
         const reasons = JSON.parse(a.reasons) as string[];
         for (const r of reasons) counts.set(r, (counts.get(r) ?? 0) + 1);
         const conflicts = store.liveConflicts(a, now);
+        const values = originals(a);
+        const hidden = new Set(a.sensitive ? (JSON.parse(a.sensitive) as string[]) : []);
         seen.set(a.id, conflicts.map((c) => c.call_id).sort());
         return {
           id: a.id,
@@ -207,7 +236,10 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
           created: when(a.created_at),
           notice: notes.get(a.id) ?? '',
           reasons: reasons.map((r) => [r, REASON_LABEL[r] ?? r]),
-          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [displayText(k), displayText(v)]),
+          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [
+            displayText(k),
+            hidden.has(k) ? { available: !!values && Object.hasOwn(values, k) } : displayText(v),
+          ]),
           collision: reasons.includes('collision'),
           conflicts: conflicts.map((c) =>
             `${CALL_STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${c.data_json ? `，结果 ${displayText(c.data_json)}` : ''}（调用 ${c.call_id}）`),

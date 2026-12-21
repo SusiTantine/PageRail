@@ -3,7 +3,7 @@
  * "pagerail"), or given in PAGERAIL_STATE_KEY (32 bytes, base64) where there is none. It encrypts the saved
  * login state (auth-state.ts); what else needs a key gets its own, derived from it.
  */
-import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -59,6 +59,50 @@ export function hashKey(known: string | null, master: () => Buffer = stateKey): 
   if (candidates[0]) return candidates[0];
   writeOwnerOnly(file, randomBytes(32).toString('base64'));
   return Buffer.from(readFileSync(file, 'utf8'), 'base64');
+}
+
+export interface Envelope {
+  v: 1;
+  alg: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  data: string;
+}
+
+/** AES-256-GCM. `boundTo` is authenticated but not stored: the envelope opens only with the same text. */
+export function encryptJson(value: unknown, k: Buffer, boundTo = ''): Envelope {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', k, iv).setAAD(Buffer.from(boundTo));
+  const data = Buffer.concat([c.update(JSON.stringify(value), 'utf8'), c.final()]);
+  return { v: 1, alg: 'aes-256-gcm', iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') };
+}
+
+export function decryptJson(env: Envelope, k: Buffer, boundTo = ''): unknown {
+  if (env.v !== 1 || env.alg !== 'aes-256-gcm') throw new Error('不认识的登录态文件格式');
+  const d = createDecipheriv('aes-256-gcm', k, Buffer.from(env.iv, 'base64'), { authTagLength: 16 }).setAAD(Buffer.from(boundTo));
+  d.setAuthTag(Buffer.from(env.tag, 'base64'));
+  return JSON.parse(Buffer.concat([d.update(Buffer.from(env.data, 'base64')), d.final()]).toString('utf8'));
+}
+
+/**
+ * Sensitive parameters of a pending approval, encrypted for state.db so that the person can look at them in
+ * the approval window. Null without a master key: then they are not stored, and cannot be checked there.
+ */
+export function sealValues(values: Record<string, unknown>, approvalId: string, master: () => Buffer = stateKey): string | null {
+  try {
+    return JSON.stringify(encryptJson(values, deriveKey(master(), 'approval-values'), approvalId));
+  } catch {
+    return null;
+  }
+}
+
+export function openValues(sealed: string | null, approvalId: string, master: () => Buffer = stateKey): Record<string, unknown> | null {
+  if (!sealed) return null;
+  try {
+    return decryptJson(JSON.parse(sealed) as Envelope, deriveKey(master(), 'approval-values'), approvalId) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 /** Owner-only access: 0600, and on Windows an ACL for the current user alone (best effort). */

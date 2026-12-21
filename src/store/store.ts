@@ -101,8 +101,20 @@ export class Store {
    * queued → abandoned, running → failed_none (approval restored); committing → failed_unknown.
    */
   recoverExpired(now: number): number {
-    const tx = this.db.transaction(() => this.recoverExpiredInTx(now));
-    return tx.immediate();
+    const tx = this.db.transaction(() => {
+      const sealed = this.expireApprovalsInTx(now);
+      return { n: this.recoverExpiredInTx(now), sealed };
+    });
+    const r = tx.immediate();
+    if (r.sealed) this.flushLog();
+    return r.n;
+  }
+
+  /** Approvals past their time; their encrypted values go with them. Returns how many had such values. */
+  private expireApprovalsInTx(now: number): number {
+    const sealed = this.db.prepare(`SELECT COUNT(*) AS n FROM approvals WHERE status IN ('pending','approved') AND expires_at <= ? AND sealed IS NOT NULL`).get(now) as { n: number };
+    this.db.prepare(`UPDATE approvals SET status = 'expired', sealed = NULL WHERE status IN ('pending','approved') AND expires_at <= ?`).run(now);
+    return sealed.n;
   }
 
   private recoverExpiredInTx(now: number): number {
@@ -315,29 +327,33 @@ export class Store {
     paramsPreview: string;
     reasons: ApprovalReason[];
     conflictCallId: string | null;
+    /** Encrypts the sensitive parameters for this approval (local-key.ts); null when that is not possible. */
+    seal?: (approvalId: string) => string | null;
+    /** Names of the parameters hidden in `paramsPreview`. */
+    sensitive?: string[];
     now: number;
   }): ApprovalRow {
     const tx = this.db.transaction((): ApprovalRow => {
-      this.db.prepare(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved') AND expires_at <= ?`).run(args.now);
+      this.expireApprovalsInTx(args.now);
       // asked for before the rail changed: the person must not decide on it any more
-      this.db.prepare(`UPDATE approvals SET status = 'expired' WHERE rail = ? AND status IN ('pending','approved') AND rail_hash IS NOT ?`).run(args.rail, args.railHash ?? null);
+      this.db.prepare(`UPDATE approvals SET status = 'expired', sealed = NULL WHERE rail = ? AND status IN ('pending','approved') AND rail_hash IS NOT ?`).run(args.rail, args.railHash ?? null);
       const existing = this.db
         .prepare(`SELECT * FROM approvals WHERE rail = ? AND params_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1`)
         .get(args.rail, args.paramsHash) as ApprovalRow | undefined;
       if (existing) {
         this.db
-          .prepare('UPDATE approvals SET reasons = ?, conflict_call_id = ?, key_hash = ?, window_ms = ?, params_preview = ? WHERE id = ?')
-          .run(JSON.stringify(args.reasons), args.conflictCallId, args.keyHash, args.windowMs, args.paramsPreview, existing.id);
+          .prepare('UPDATE approvals SET reasons = ?, conflict_call_id = ?, key_hash = ?, window_ms = ?, params_preview = ?, sealed = COALESCE(sealed, ?) WHERE id = ?')
+          .run(JSON.stringify(args.reasons), args.conflictCallId, args.keyHash, args.windowMs, args.paramsPreview, args.seal?.(existing.id) ?? null, existing.id);
         return this.getApproval(existing.id) as ApprovalRow;
       }
       const id = args.newId();
       this.db
         .prepare(
-          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at, rail_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at, rail_hash, sealed, sensitive)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(id, args.rail, args.paramsHash, args.keyHash, args.windowMs, args.paramsPreview, JSON.stringify(args.reasons),
-          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs, args.railHash ?? null);
+          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs, args.railHash ?? null, args.seal?.(id) ?? null, JSON.stringify(args.sensitive ?? []));
       return this.getApproval(id) as ApprovalRow;
     });
     return tx.immediate();
@@ -366,10 +382,11 @@ export class Store {
   approve(id: string, waivedCallIds: string[], now: number): boolean {
     const r = this.db
       .prepare(
-        `UPDATE approvals SET status = 'approved', decided_at = ?, expires_at = ?, waived_call_ids = ?
+        `UPDATE approvals SET status = 'approved', decided_at = ?, expires_at = ?, waived_call_ids = ?, sealed = NULL
           WHERE id = ? AND status = 'pending' AND expires_at > ?`,
       )
       .run(now, now + this.opts.approvedTtlMs, JSON.stringify(waivedCallIds), id, now);
+    if (r.changes) this.flushLog();
     return r.changes === 1;
   }
 
@@ -378,15 +395,18 @@ export class Store {
    * would run, so they expire. Returns how many.
    */
   expireApprovalsForRail(rail: string, now: number): number {
-    return this.db
-      .prepare(`UPDATE approvals SET status = 'expired', decided_at = COALESCE(decided_at, ?) WHERE rail = ? AND status IN ('pending','approved')`)
+    const n = this.db
+      .prepare(`UPDATE approvals SET status = 'expired', sealed = NULL, decided_at = COALESCE(decided_at, ?) WHERE rail = ? AND status IN ('pending','approved')`)
       .run(now, rail).changes;
+    if (n) this.flushLog();
+    return n;
   }
 
   deny(id: string, now: number): boolean {
     const r = this.db
-      .prepare(`UPDATE approvals SET status = 'denied', decided_at = ? WHERE id = ? AND status = 'pending'`)
+      .prepare(`UPDATE approvals SET status = 'denied', sealed = NULL, decided_at = ? WHERE id = ? AND status = 'pending'`)
       .run(now, id);
+    if (r.changes) this.flushLog();
     return r.changes === 1;
   }
 

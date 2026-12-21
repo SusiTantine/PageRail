@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { ExecControl, ExecInput, ExecResult } from '../../src/executor/executor.js';
 import { AuditLog } from '../../src/gateway/audit.js';
 import { Gateway, type GatewayOptions, type RailExecutor } from '../../src/gateway/gateway.js';
+import { sealValues } from '../../src/local/local-key.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
 import { openDb } from '../../src/store/db.js';
 import { Store } from '../../src/store/store.js';
@@ -45,14 +46,15 @@ export class RecordingExecutor implements RailExecutor {
 export function openWorld() {
   const dir = mkdtempSync(join(tmpdir(), 'pagerail-redteam-'));
   const auditDir = join(dir, 'audit');
-  const store = new Store(openDb(join(dir, 'state.db')), 'proc-A');
+  const dbFile = join(dir, 'state.db');
+  const store = new Store(openDb(dbFile), 'proc-A');
   const exec = new RecordingExecutor();
   const gateways: Gateway[] = [];
   const key = randomBytes(32);
   /** A server process serving these rails; a second one stands for a restart (same state.db). */
   const serve = (...rails: CompiledRail[]) => serveWith({}, ...rails);
   const serveWith = (opts: Partial<GatewayOptions>, ...rails: CompiledRail[]) => {
-    const gw = new Gateway(new Map(rails.map((r) => [r.doc.name, r])), store, exec, () => undefined, new AuditLog(auditDir), { pollMs: 5, hashKey: () => key, ...opts });
+    const gw = new Gateway(new Map(rails.map((r) => [r.doc.name, r])), store, exec, () => undefined, new AuditLog(auditDir), { pollMs: 5, hashKey: () => key, seal: (v, id) => sealValues(v, id), ...opts });
     gateways.push(gw);
     return (rail: string, params: Record<string, unknown>) => gw.call({ rail, params, origin: 'mcp' });
   };
@@ -60,5 +62,5 @@ export function openWorld() {
     for (const g of gateways) g.close();
     store.db.close();
   };
-  return { store, exec, auditDir, serve, serveWith, close };
+  return { dbFile, store, exec, auditDir, serve, serveWith, close };
 }

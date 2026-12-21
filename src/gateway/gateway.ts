@@ -62,6 +62,8 @@ export interface GatewayOptions {
    * random key of this process, so a forgotten option never leads to hashes that can be reversed.
    */
   hashKey: (known: string | null) => Buffer | null;
+  /** Encrypts the sensitive parameters of a pending approval (local/local-key.ts). Default: they are not kept. */
+  seal: (values: Record<string, unknown>, approvalId: string) => string | null;
 }
 
 const processKey = randomBytes(32);
@@ -77,6 +79,7 @@ export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
   execGraceMs: 10_000,
   now: () => Date.now(),
   hashKey: () => processKey,
+  seal: () => null,
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -267,6 +270,7 @@ export class Gateway {
     if (enq.kind === 'approval_invalid') return done(fail('REJECTED', 'APPROVAL_INVALID', APPROVAL_INVALID_TEXT));
     if (enq.kind === 'busy') return done(fail('REJECTED', 'BUSY', '排队数已满，请稍后重试'));
     if (enq.kind === 'needs_approval') {
+      const hidden = Object.entries(params).filter(([k]) => rail.sensitiveParams.includes(k));
       const approval = this.store.createOrReusePending({
         newId: newApprovalId,
         rail: rail.doc.name,
@@ -277,6 +281,7 @@ export class Gateway {
         paramsPreview: JSON.stringify(redact(params, rail.sensitiveParams)),
         reasons: enq.reasons,
         conflictCallId: enq.conflict?.call_id ?? null,
+        ...(hidden.length ? { sensitive: hidden.map(([k]) => k), seal: (id: string) => this.opts.seal(Object.fromEntries(hidden), id) } : {}),
         now: this.opts.now(),
       });
       return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), approval, enq.reasons, enq.conflict), approval.id);

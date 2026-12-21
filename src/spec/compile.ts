@@ -1,6 +1,7 @@
 /**
  * Spec Compiler (architecture.md 4.1): YAML → meta-schema → static checks → CompiledRail.
  */
+import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import { parseDocument } from 'yaml';
@@ -19,6 +20,8 @@ const VENDOR_KEYWORDS = ['x-sensitive', 'x-multiline'];
 
 export interface CompiledRail {
   doc: RailDoc;
+  /** Hash of what the rail does (its content and its site): an approval holds for this content only. */
+  contentHash: string;
   file?: string;
   /** The rail's site from the site table (absent when compiled without one). */
   site?: Site;
@@ -222,6 +225,7 @@ export function compileRailObject(raw: unknown, opts: CompileOptions = {}): Comp
   const writeLike = doc.risk !== 'read';
   const compiled: CompiledRail = {
     doc,
+    contentHash: createHash('sha256').update(JSON.stringify([doc, site ?? null])).digest('hex'),
     paramsSchema,
     inputSchema: buildInputSchema(doc),
     outputSchema,

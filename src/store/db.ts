@@ -52,6 +52,8 @@ export interface ApprovalRow {
   decided_at: number | null;
   expires_at: number;
   used_by: string | null;
+  /** CompiledRail.contentHash the approval was asked for. */
+  rail_hash: string | null;
 }
 
 const SCHEMA = `
@@ -97,7 +99,8 @@ CREATE TABLE IF NOT EXISTS approvals (
   created_at       INTEGER NOT NULL,
   decided_at       INTEGER,
   expires_at       INTEGER NOT NULL,
-  used_by          TEXT
+  used_by          TEXT,
+  rail_hash        TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_by_params ON approvals (rail, params_hash, status);
 
@@ -116,7 +119,20 @@ export function openDb(file: string): Database.Database {
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+/** Bring a state.db written by an older version up to date. */
+function migrate(db: Database.Database): void {
+  db.transaction(() => {
+    const has = (c: string) => (db.pragma('table_info(approvals)') as Array<{ name: string }>).some((x) => x.name === c);
+    if (!has('rail_hash')) {
+      db.exec('ALTER TABLE approvals ADD COLUMN rail_hash TEXT');
+      // open approvals do not say which content they were asked for: they have to be asked for again
+      db.exec(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved')`);
+    }
+  }).immediate();
 }
 
 export type Db = Database.Database;

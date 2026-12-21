@@ -28,6 +28,8 @@ export interface EnqueueArgs {
   keyHash: string | null;
   windowMs: number;
   paramsHash: string;
+  /** CompiledRail.contentHash: an approval given for other content is not accepted. */
+  railHash: string;
   origin: string;
   approvalId: string | null;
   queueMax: number;
@@ -123,7 +125,7 @@ export class Store {
       let approval: ApprovalRow | undefined;
       if (a.approvalId) {
         approval = this.getApproval(a.approvalId);
-        if (!this.approvalUsable(approval, a.rail, a.paramsHash, a.now)) return { kind: 'approval_invalid' };
+        if (!this.approvalUsable(approval, a.rail, a.railHash, a.paramsHash, a.now)) return { kind: 'approval_invalid' };
       }
       const waivedReasons = new Set<string>(approval ? (JSON.parse(approval.reasons) as string[]) : []);
       const waivedCalls = new Set<string>(approval ? (JSON.parse(approval.waived_call_ids) as string[]) : []);
@@ -259,19 +261,20 @@ export class Store {
     return this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as ApprovalRow | undefined;
   }
 
-  private approvalUsable(a: ApprovalRow | undefined, rail: string, paramsHash: string, now: number): a is ApprovalRow {
-    return !!a && a.status === 'approved' && a.rail === rail && a.params_hash === paramsHash && a.expires_at > now;
+  private approvalUsable(a: ApprovalRow | undefined, rail: string, railHash: string, paramsHash: string, now: number): a is ApprovalRow {
+    return !!a && a.status === 'approved' && a.rail === rail && a.rail_hash === railHash && a.params_hash === paramsHash && a.expires_at > now;
   }
 
   /** Read-only pre-check before the enqueue transaction. */
-  approvalValid(id: string, rail: string, paramsHash: string, now: number): boolean {
-    return this.approvalUsable(this.getApproval(id), rail, paramsHash, now);
+  approvalValid(id: string, rail: string, railHash: string, paramsHash: string, now: number): boolean {
+    return this.approvalUsable(this.getApproval(id), rail, railHash, paramsHash, now);
   }
 
   /** Create a pending approval, or refresh an existing one for the same rail + params (architecture.md 4.2(4)). */
   createOrReusePending(args: {
     newId: () => string;
     rail: string;
+    railHash?: string;
     paramsHash: string;
     keyHash: string | null;
     windowMs: number | null;
@@ -282,6 +285,8 @@ export class Store {
   }): ApprovalRow {
     const tx = this.db.transaction((): ApprovalRow => {
       this.db.prepare(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved') AND expires_at <= ?`).run(args.now);
+      // asked for before the rail changed: the person must not decide on it any more
+      this.db.prepare(`UPDATE approvals SET status = 'expired' WHERE rail = ? AND status IN ('pending','approved') AND rail_hash IS NOT ?`).run(args.rail, args.railHash ?? null);
       const existing = this.db
         .prepare(`SELECT * FROM approvals WHERE rail = ? AND params_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1`)
         .get(args.rail, args.paramsHash) as ApprovalRow | undefined;
@@ -294,11 +299,11 @@ export class Store {
       const id = args.newId();
       this.db
         .prepare(
-          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at, rail_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
         )
         .run(id, args.rail, args.paramsHash, args.keyHash, args.windowMs, args.paramsPreview, JSON.stringify(args.reasons),
-          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs);
+          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs, args.railHash ?? null);
       return this.getApproval(id) as ApprovalRow;
     });
     return tx.immediate();

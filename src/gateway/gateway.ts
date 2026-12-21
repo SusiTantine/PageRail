@@ -204,10 +204,10 @@ export class Gateway {
     }
 
     // ---- approval pre-check (read-only) ----
-    if (approvalId && !this.store.approvalValid(approvalId, rail.doc.name, paramsHash, t0)) {
+    if (approvalId && !this.store.approvalValid(approvalId, rail.doc.name, rail.contentHash, paramsHash, t0)) {
       // retried before the user decided: still waiting (and show the window again if it was closed)
       const a = this.store.getApproval(approvalId);
-      if (a && a.status === 'pending' && a.rail === rail.doc.name && a.params_hash === paramsHash && a.expires_at > t0) {
+      if (a && a.status === 'pending' && a.rail === rail.doc.name && a.rail_hash === rail.contentHash && a.params_hash === paramsHash && a.expires_at > t0) {
         const reasons = JSON.parse(a.reasons) as ApprovalReason[];
         return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), a, reasons, null, true), a.id);
       }
@@ -240,6 +240,7 @@ export class Gateway {
       keyHash,
       windowMs: rail.idempotency?.windowMs ?? 0,
       paramsHash,
+      railHash: rail.contentHash,
       origin: req.origin,
       approvalId,
       queueMax: this.opts.queueMax,
@@ -251,6 +252,7 @@ export class Gateway {
       const approval = this.store.createOrReusePending({
         newId: newApprovalId,
         rail: rail.doc.name,
+        railHash: rail.contentHash,
         paramsHash,
         keyHash,
         windowMs: rail.idempotency?.windowMs ?? null,

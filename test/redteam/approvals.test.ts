@@ -2,10 +2,12 @@
  * Red team, approvals and audit (docs/redteam-report.md). Each test states the behaviour that should hold,
  * so the ones marked RT-xx fail until that finding is fixed; "control" tests pass before and after.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '../../src/gateway/ids.js';
+import { openDb } from '../../src/store/db.js';
 import { NBSP, RLO, ZWJ, ZWNJ, mkRail, openWorld } from './harness.js';
 
 let w: ReturnType<typeof openWorld>;
@@ -33,6 +35,28 @@ describe('RT-02 an approval is bound to what the rail did when it was approved',
     const r = await w.serve(v2())('demo_delete', { title: 'a', _approval_id: id });
     expect(w.exec.ran).toEqual([]); // the new steps must not run on the old approval
     expect(r.status).not.toBe('SUCCEEDED');
+    expect(r.error?.code).toBe('APPROVAL_INVALID');
+  });
+
+  it('RT-02: a request still pending from the old content is not carried over either', async () => {
+    const id = (await w.serve(v1())('demo_delete', { title: 'a' })).approval?.id as string;
+    const call = w.serve(v2());
+    expect((await call('demo_delete', { title: 'a', _approval_id: id })).error?.code).toBe('APPROVAL_INVALID');
+    const fresh = (await call('demo_delete', { title: 'a' })).approval?.id;
+    expect(fresh).not.toBe(id);
+    expect(w.store.getApproval(id)?.status).toBe('expired');
+  });
+
+  it('RT-02: open approvals of an older state.db expire on upgrade', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'pagerail-old-')), 'state.db');
+    const old = openDb(file);
+    old.exec(`ALTER TABLE approvals DROP COLUMN rail_hash;
+      INSERT INTO approvals (id, rail, params_hash, params_preview, reasons, status, created_at, expires_at)
+      VALUES ('A', 'r', 'h', '{}', '[]', 'approved', 1, 9e15), ('D', 'r', 'h', '{}', '[]', 'denied', 1, 9e15)`);
+    old.close();
+    const db = openDb(file);
+    expect(db.prepare('SELECT id, status FROM approvals ORDER BY id').all()).toEqual([{ id: 'A', status: 'expired' }, { id: 'D', status: 'denied' }]);
+    db.close();
   });
 });
 

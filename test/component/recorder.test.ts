@@ -22,6 +22,7 @@ import { checkDraft } from '../../src/recorder/draft.js';
 import {
   checkTrialParams, loadTrialFile, loadTrialResult, runTrial, saveTrialResult, sourceHash, trialNeedsConfirmation,
 } from '../../src/recorder/trial.js';
+import { chromium } from 'playwright';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type ExecControl, Executor } from '../../src/executor/executor.js';
 import { buildRail } from '../../src/recorder/build.js';
@@ -88,6 +89,9 @@ const answerNextDialog = async (page: Page, accept: boolean, promptText?: string
     setTimeout(() => void cdp.send('Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) }), 200);
   });
 };
+
+/** The Edge variant runs only where Edge is installed. */
+const edge = await chromium.launch({ channel: 'msedge' }).then((b) => b.close().then(() => true), () => false);
 
 describe('write rail: form submit', () => {
   it('records fill + submit with strong evidence and an output; the draft is grounded and replays with a new value', async () => {
@@ -258,11 +262,11 @@ describe('things the recorder must not record or must flag', () => {
     expect(built.notes.join()).toContain(site.b);
   });
 
-  it('with Playwright Inspector open as the code view, the same steps still reach PageRail', async () => {
+  it.each([['the bundled Chromium', {}], ...(edge ? [['msedge', { channel: 'msedge' }]] as const : [])] as const)('with Playwright Inspector open as the code view, the same steps still reach PageRail (%s)', async (_b, channel) => {
     const prev = process.env.PWTEST_CLI_HEADLESS;
     process.env.PWTEST_CLI_HEADLESS = '1'; // Playwright's own switch: the Inspector window without a window
     try {
-      const s = await startRecording({ allowedOrigins: [site.a], start: '/form', headless: true, inspector: true, autoGotoQuietMs: 400 });
+      const s = await startRecording({ allowedOrigins: [site.a], start: '/form', headless: true, inspector: true, autoGotoQuietMs: 400, ...channel });
       let rec: Recording;
       try {
         await s.page.getByLabel('Title').fill('hello');

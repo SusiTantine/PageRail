@@ -4,6 +4,7 @@
  * is gone. The key in tls/ is for these tests only.
  */
 import { createHash } from 'node:crypto';
+import type { lookup } from 'node:dns';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -13,6 +14,7 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import { inflateRawSync } from 'node:zlib';
+import type { Browser } from 'playwright';
 import { Server as ProxyServer } from 'proxy-chain';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFilterProxy } from '../../src/browser/filter-proxy.js';
@@ -20,7 +22,22 @@ import { launchBrowser } from '../../src/browser/launch.js';
 import { type ExecSession, Executor } from '../../src/executor/executor.js';
 import { startRecording } from '../../src/recorder/record.js';
 import { type CompiledRail, compileRailObject } from '../../src/spec/compile.js';
+import { captureSession } from '../../src/local/login.js';
 import { PUBLIC_LIKE, startOutside } from './outside.js';
+
+// the login browser is always visible; here it is not, and its page is within reach
+const launched = vi.hoisted(() => [] as Browser[]);
+vi.mock('../../src/browser/launch.js', async (original) => {
+  const m = await original<typeof import('../../src/browser/launch.js')>();
+  return {
+    ...m,
+    launchBrowser: async (o: Parameters<typeof m.launchBrowser>[0]) => {
+      const b = await m.launchBrowser({ ...o, headless: true });
+      launched.push(b);
+      return b;
+    },
+  };
+});
 
 const pem = (f: string) => readFileSync(new URL(`./tls/${f}.pem`, import.meta.url), 'utf8');
 const cert = { key: pem('key'), cert: pem('cert') };
@@ -120,12 +137,12 @@ beforeEach(() => {
 
 /** Compiled once each, as the gateway does: a batch shares its context only for the same compiled rail. */
 const rails = new Map<string, CompiledRail>();
-function visit(origin: string, heading: string, session?: ExecSession, timeout = '8s') {
-  const key = JSON.stringify([origin, heading, timeout]);
+function visit(origin: string, heading: string, session?: ExecSession, timeout = '8s', start = '/') {
+  const key = JSON.stringify([origin, heading, timeout, start]);
   const rail = rails.get(key) ?? compileRailObject({
     name: 'visit', description: 'visit', risk: 'read', allowed_origins: [origin],
     params: { type: 'object', properties: {} },
-    steps: [{ goto: '/', timeout, expect: { visible: { role: 'heading', name: heading } } }],
+    steps: [{ goto: start, timeout, expect: { visible: { role: 'heading', name: heading } } }],
   }, { profiles: null });
   rails.set(key, rail);
   return executor.run({ rail, params: {} }, { callId: `t-${Date.now()}`, deadline: Date.now() + 25_000, onCommitting: () => true }, session);
@@ -300,12 +317,14 @@ async function socks5(seen: string[], resolve: (host: string) => string): Promis
   return `socks5://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-/** An HTTP or HTTPS proxy; asks for user:pa/ss when `auth`. */
+const toLoopback = ((_host: string, o: { all?: boolean }, cb: (e: null, a: unknown, family?: number) => void) =>
+  o.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4)) as unknown as typeof lookup;
+/** An HTTP or HTTPS proxy; asks for user:pa/ss when `auth`. Knows site.invalid as this machine. */
 async function httpProxy(seen: string[], opts: { secure?: boolean; auth?: boolean } = {}): Promise<string> {
   const prepareRequestFunction = ({ hostname, port, username, password }: { hostname: string; port: number; username: string; password: string }) => {
     if (opts.auth && (username !== 'user' || password !== 'pa/ss')) return { requestAuthentication: true };
     seen.push(`${hostname}:${port}`);
-    return {};
+    return hostname === 'site.invalid' ? { dnsLookup: toLoopback } : {};
   };
   const at = { port: 0, host: '127.0.0.1', prepareRequestFunction };
   const p = opts.secure ? new ProxyServer({ ...at, serverType: 'https', httpsOptions: cert }) : new ProxyServer(at);
@@ -383,20 +402,20 @@ describe('when the proxy goes away', () => {
   });
 });
 
-describe('the password', () => {
-  /** Every file of a zip archive, decompressed. */
-  function unzip(file: string): string {
-    const b = readFileSync(file);
-    let out = '';
-    for (let at = b.indexOf('PK\x01\x02'); at >= 0; at = b.indexOf('PK\x01\x02', at + 4)) {
-      const local = b.readUInt32LE(at + 42);
-      const from = local + 30 + b.readUInt16LE(local + 26) + b.readUInt16LE(local + 28);
-      const data = b.subarray(from, from + b.readUInt32LE(at + 20));
-      out += (b.readUInt16LE(at + 10) === 8 ? inflateRawSync(data) : data).toString('latin1');
-    }
-    return out;
+/** Every file of a zip archive, decompressed. */
+function unzip(file: string): string {
+  const b = readFileSync(file);
+  let out = '';
+  for (let at = b.indexOf('PK\x01\x02'); at >= 0; at = b.indexOf('PK\x01\x02', at + 4)) {
+    const local = b.readUInt32LE(at + 42);
+    const from = local + 30 + b.readUInt16LE(local + 26) + b.readUInt16LE(local + 28);
+    const data = b.subarray(from, from + b.readUInt32LE(at + 20));
+    out += (b.readUInt16LE(at + 10) === 8 ? inflateRawSync(data) : data).toString('latin1');
   }
+  return out;
+}
 
+describe('the password', () => {
   it('is not given to a site that asks for a password', async () => {
     const proxies = watchProxies();
     const s = await site(`fetch('/private/fetch').then(() => { document.body.append(Object.assign(document.createElement('iframe'), { src: '/private/frame' }));
@@ -425,5 +444,146 @@ describe('the password', () => {
     const trace = unzip(result.tracePath!);
     expect(trace).toContain('context-options'); // the archive was read
     for (const secret of [password, token]) expect(trace + JSON.stringify(result)).not.toContain(secret);
+  });
+});
+
+describe('RT-13 the password of PAGERAIL_PROXY', () => {
+  const secrets = ['pa/ss', 'pa%2Fss', Buffer.from('user:pa/ss').toString('base64')];
+  /** Requests of the browser itself (fetch, XHR, worker) and a navigation (route.fetch), all answered 401. */
+  const script = `(async () => {
+    await fetch('/private/fetch');
+    const x = new XMLHttpRequest(); x.open('GET', '/private/xhr'); x.send();
+    document.body.append(Object.assign(document.createElement('iframe'), { src: '/private/frame' }));
+    new Worker(URL.createObjectURL(new Blob(["fetch('" + location.origin + "/private/worker')"])));
+    setTimeout(() => show('done'), 900);
+  })();`;
+  const asked = ['fetch', 'xhr', 'frame', 'worker'].map((k) => `GET /private/${k}`);
+
+  async function setup(): Promise<{ s: Site; seen: string[] }> {
+    const seen: string[] = [];
+    const s = await site(script);
+    // a name only the proxy can resolve: Chromium would reach loopback addresses directly
+    s.origin = s.origin.replace('localhost', 'site.invalid');
+    vi.stubEnv('PAGERAIL_PROXY', await httpProxy(seen, { auth: true }));
+    return { s, seen };
+  }
+  function expectNotGiven({ s, seen }: { s: Site; seen: string[] }, hits: string[]): void {
+    expect(seen).toContain(new URL(s.origin).host); // the proxy did get the password
+    expect(s.hits).toEqual(expect.arrayContaining(hits)); // and the site did ask for one
+    expect(s.headers.filter((h) => /^(proxy-)?authorization$|^Basic /i.test(h))).toEqual([]);
+  }
+
+  it('executor: is not given to a site, nor written to the trace', async () => {
+    const f = await setup();
+    // a heading that never comes: failed calls keep their trace
+    for (const [start, hits] of [['/', asked], ['/private/nav', ['GET /private/nav']]] as const) {
+      const r = await visit(f.s.origin, 'never', undefined, '3s', start);
+      expect(r.ok).toBe(false);
+      expectNotGiven(f, [...hits]);
+      const trace = unzip(r.tracePath!);
+      expect(trace).toContain('context-options');
+      for (const secret of secrets) expect(trace + JSON.stringify(r)).not.toContain(secret);
+    }
+  });
+
+  it('recorder: is not given to a site, nor in the recording', async () => {
+    const f = await setup();
+    const log: string[] = [];
+    const r = await startRecording({ start: '/', allowedOrigins: [f.s.origin], headless: true, log: (l) => log.push(l) });
+    cleanups.push(() => r.stop());
+    await r.page.getByRole('heading', { name: 'done' }).waitFor();
+    await r.page.goto(`${f.s.origin}/private/nav`);
+    const recording = JSON.stringify([await r.stop(), log]);
+    expectNotGiven(f, [...asked, 'GET /private/nav']);
+    for (const secret of secrets) expect(recording).not.toContain(secret);
+  });
+
+  it('login: is not given to a site, nor in the saved session', async () => {
+    const f = await setup();
+    let ready!: () => void;
+    const opened = new Promise<void>((res) => (ready = res));
+    const session = captureSession({ name: 'p', origin: f.s.origin }, { start: '/', onReady: ready });
+    await opened;
+    const page = launched.at(-1)!.contexts()[0]!.pages()[0]!;
+    await page.getByRole('heading', { name: 'done' }).waitFor();
+    await page.goto(`${f.s.origin}/private/nav`);
+    await page.close();
+    const saved = JSON.stringify(await session);
+    expectNotGiven(f, [...asked, 'GET /private/nav']);
+    for (const secret of secrets) expect(saved).not.toContain(secret);
+  });
+
+  describe('login relay', () => {
+    /** Log in at `origin`, wait for `heading`, and close the window. */
+    async function login(origin: string, heading: string, meanwhile?: () => Promise<void>) {
+      let ready!: () => void;
+      const opened = new Promise<void>((res) => (ready = res));
+      const session = captureSession({ name: 'p', origin }, { start: '/', onReady: ready });
+      session.catch(() => {});
+      await Promise.race([opened, session]);
+      const page = launched.at(-1)!.contexts()[0]!.pages()[0]!;
+      await page.getByRole('heading', { name: heading }).waitFor();
+      await meanwhile?.();
+      await page.close();
+      return session;
+    }
+
+    it('reaches any website, not only the profile\'s, with one relay that closes with the browser', async () => {
+      const seen: string[] = [];
+      const upstream = await httpProxy(seen, { auth: true });
+      const proxies = watchProxies();
+      const other = await site(`show('other site')`);
+      const elsewhere = other.origin.replace('localhost', 'site.invalid');
+      const s = await site(`location.href = '${elsewhere}/'`);
+      vi.stubEnv('PAGERAIL_PROXY', upstream);
+      let port = 0;
+      await login(s.origin.replace('localhost', 'site.invalid'), 'other site', async () => {
+        port = proxies[0]!.port;
+        expect((proxies[0] as unknown as { server: http.Server }).server.address()).toMatchObject({ address: '127.0.0.1' });
+      });
+      expect(proxies).toHaveLength(1);
+      expect(seen).toContain(new URL(elsewhere).host);
+      await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+    });
+
+    it('PAGERAIL_PROXY_BYPASS and this machine are reached directly', async () => {
+      const seen: string[] = [];
+      const upstream = await httpProxy(seen, { auth: true });
+      const proxies = watchProxies();
+      vi.stubEnv('PAGERAIL_PROXY', upstream);
+      vi.stubEnv('PAGERAIL_PROXY_BYPASS', '127.0.0.2');
+      for (const h of ['127.0.0.2', 'localhost']) await login((await site(`show('ok')`, { host: h })).origin, 'ok');
+      expect(proxies).toHaveLength(2);
+      expect(seen).toEqual([]);
+    });
+
+    it.each([['http', false], ['https', true]] as const)('%s site: when the proxy is down or refuses the password it says so, and nothing goes directly', async (_n, secure) => {
+      const seen: string[] = [];
+      const good = await httpProxy(seen, { auth: true });
+      for (const proxy of ['http://user:pa%2Fss@127.0.0.1:1', good.replace('user:', 'nobody:')]) {
+        const s = await site(`show('ok')`, { host: '127.0.0.2', secure });
+        vi.stubEnv('PAGERAIL_PROXY', proxy);
+        const e = await captureSession({ name: 'p', origin: s.origin }, { start: '/' }).then(() => undefined, (x: unknown) => x as Error);
+        expect(e?.message).toContain('没有改用直连');
+        for (const secret of secrets) expect(`${e?.message} ${e?.stack}`).not.toContain(secret);
+        expect(s.hits).toEqual([]);
+        expect(launched.at(-1)!.isConnected()).toBe(false);
+      }
+      expect(seen).toEqual([]);
+    });
+
+    it('is not used without a password: a plain PAGERAIL_PROXY goes to the browser as before', async () => {
+      const seen: string[] = [];
+      const upstream = await httpProxy(seen);
+      const proxies = watchProxies();
+      const s = await site(`show('ok')`);
+      const origin = s.origin.replace('localhost', 'site.invalid');
+      vi.stubEnv('PAGERAIL_PROXY', upstream);
+      await login(origin, 'ok');
+      expect(seen).toContain(new URL(origin).host);
+      vi.stubEnv('PAGERAIL_PROXY', '');
+      await login(s.origin, 'ok');
+      expect(proxies).toEqual([]);
+    });
   });
 });

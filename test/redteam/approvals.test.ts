@@ -114,7 +114,7 @@ describe('RT-05 the audit log does not give sensitive parameters away', () => {
   });
 });
 
-describe('RT-07 a repeat that looks the same is treated as a repeat', () => {
+describe('RT-07 duplicates and denials are recognized by exact value (decided: docs/threat-model.md section 9)', () => {
   const rail = () => mkRail('demo_create', 'write', { idempotency: { key: ['{{title}}'], window: '10m' } });
   const variants: Array<[string, string]> = [
     ['zero-width joiner', `Hel${ZWJ}lo`],
@@ -136,18 +136,18 @@ describe('RT-07 a repeat that looks the same is treated as a repeat', () => {
     expect((await w.serve(rail())('demo_create', { title: `a${RLO}b` })).error?.code).toBe('INVALID_PARAMS');
   });
 
-  it.each(variants)('RT-07: held as a collision with a %s', async (_n, title) => {
-    const call = w.serve(rail());
-    await call('demo_create', { title: 'Hello' });
-    expect((await call('demo_create', { title })).error?.code).toBe('COLLISION_PENDING');
-    expect(w.exec.ran).toHaveLength(1);
-  });
-
-  it.each(variants)('RT-07: still refused after a denial with a %s', async (_n, title) => {
+  // Known limit, kept on purpose: both checks stop mistakes, not an agent that rewrites a parameter.
+  it.each(variants)('RT-07: known limit: a write runs with a %s, also after a denial', async (_n, title) => {
     const call = w.serve(rail());
     await call('demo_create', { title: 'Hello' });
     w.store.deny((await call('demo_create', { title: 'Hello' })).approval!.id, Date.now());
-    expect((await call('demo_create', { title })).error?.code).toBe('APPROVAL_DENIED');
-    expect(w.exec.ran).toHaveLength(1);
+    expect((await call('demo_create', { title })).status).toBe('SUCCEEDED');
+  });
+
+  it.each(variants)('RT-07: a destructive rail still asks with a %s after a denial', async (_n, title) => {
+    const call = w.serve(mkRail('demo_delete', 'destructive'));
+    w.store.deny((await call('demo_delete', { title: 'Hello' })).approval!.id, Date.now());
+    expect((await call('demo_delete', { title })).status).toBe('PENDING_APPROVAL');
+    expect(w.exec.ran).toEqual([]);
   });
 });

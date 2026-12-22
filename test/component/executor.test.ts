@@ -281,10 +281,11 @@ describe('domain lock', () => {
     expect(r.blockedRequests).toContain(site.b);
   });
 
-  it('detects a multi-hop redirect chain (the outside request is sent, the call still fails)', async () => {
+  it('blocks a multi-hop redirect chain before the outside request is sent', async () => {
     const r = await run([{ goto: '/chain' }]);
     expect(r.error?.code).toBe('DOMAIN_BLOCKED');
-    expect(site.bHits).toEqual(['/chain']); // documented limitation: detected after the fact
+    expect(site.bHits).toEqual([]);
+    expect(r.blockedRequests).toContain(site.b);
   });
 
   it('blocks outside subresources without failing the call', async () => {

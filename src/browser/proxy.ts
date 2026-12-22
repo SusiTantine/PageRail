@@ -1,9 +1,7 @@
 /**
- * Proxy for every browser PageRail starts to reach websites (recording, rail runs and trials, login).
- *
- * The browser itself follows the system proxy, but the domain lock fetches navigations from PageRail's own
- * process (browser/domain-lock.ts), which does not: behind a proxy those requests fail unless the proxy is
- * given here, and then both go through it.
+ * The user's proxy (PAGERAIL_PROXY), for whatever reaches websites. Rail runs, trials and recordings use it
+ * behind the filtering proxy (filter-proxy.ts), which does not follow the system proxy: where websites can only
+ * be reached through a proxy, it has to be given here. The login browser uses it directly.
  *
  *   PAGERAIL_PROXY         proxy server, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891
  *                          (http / https / socks5; user:password@ in the address for http / https only)
@@ -59,6 +57,37 @@ export function proxyFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserProxy
   if (u.username) proxy.username = decodeURIComponent(u.username);
   if (u.password) proxy.password = decodeURIComponent(u.password);
   return proxy;
+}
+
+/** The user's proxy as the filtering proxy uses it. */
+export interface Upstream {
+  /** With credentials; never logged. */
+  url: string;
+  /** Whether this host is reached directly. */
+  bypasses(hostname: string, port: number): boolean;
+}
+
+export function upstreamFromEnv(env: NodeJS.ProcessEnv = process.env): Upstream | undefined {
+  const p = proxyFromEnv(env);
+  if (!p) return undefined;
+  const u = new URL(p.server.replace(/^socks5:/, 'socks5h:')); // names are resolved by the proxy
+  if (p.username) u.username = encodeURIComponent(p.username);
+  if (p.password) u.password = encodeURIComponent(p.password);
+  const rules = p.bypass.split(',').map((r) => r.toLowerCase());
+  return {
+    url: u.href,
+    // "host", ".suffix" or "*.suffix", each optionally with ":port"
+    bypasses: (hostname, port) => {
+      const h = hostname.toLowerCase();
+      return rules.some((r) => {
+        if (r === h) return true;
+        const m = /^(.+?)(?::(\d+))?$/.exec(r);
+        const host = (m?.[1] ?? '').replace(/^\*\./, '.');
+        if (m?.[2] && Number(m[2]) !== port) return false;
+        return host.startsWith('.') ? h.endsWith(host) || h === host.slice(1) : h === host;
+      });
+    },
+  };
 }
 
 /** Launch options to spread into chromium.launch(). */

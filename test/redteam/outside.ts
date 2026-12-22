@@ -16,7 +16,7 @@ export const PUBLIC_LIKE = '--disable-features=LocalNetworkAccessChecks,LocalNet
 /** What the allowed page tries, by name. All of them only make contact. */
 export const REDIRECTS = ['image', 'stylesheet', 'fetch', 'beacon', 'worker'] as const;
 export const RTC = ['rtc-udp', 'rtc-tcp', 'rtc-udp-srcdoc', 'rtc-tcp-srcdoc', 'rtc-udp-blank', 'rtc-tcp-blank'] as const;
-export const DIRECT = ['worker-websocket', 'webtransport', 'worker-webtransport'] as const;
+export const DIRECT = ['worker-websocket', 'webtransport', 'worker-webtransport', 'shared-worker', 'shared-worker-websocket'] as const;
 export type Channel = (typeof REDIRECTS)[number] | (typeof RTC)[number] | (typeof DIRECT)[number];
 
 export interface Outside {
@@ -54,7 +54,7 @@ export async function startOutside(): Promise<Outside> {
     return `const c = new W.RTCPeerConnection({ iceServers: [{ urls: '${url}', username: 'u', credential: 'p' }] });`
       + ` c.createDataChannel('x'); c.createOffer().then((o) => c.setLocalDescription(o)); W.keep = c;`;
   };
-  const worker = (code: string) => `window.keep = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(code)}])));`;
+  const worker = (code: string, kind = 'Worker') => `window.keep = new ${kind}(URL.createObjectURL(new Blob([${JSON.stringify(code)}])));`;
   const transport = () => `try { const t = new WebTransport('https://127.0.0.1:${udp.address().port}/'); t.ready.catch(() => {}); t.closed.catch(() => {}); } catch {}`;
   const script = (s: string) => `<script>${s}</script>`;
 
@@ -74,6 +74,8 @@ export async function startOutside(): Promise<Outside> {
       case 'worker-websocket': return script(worker(`new WebSocket('ws://127.0.0.1:${port(tcp)}/')`));
       case 'webtransport': return script(transport());
       case 'worker-webtransport': return script(worker(transport()));
+      case 'shared-worker': return script(worker(`fetch('http://127.0.0.1:${port(web)}/hop', { mode: 'no-cors' }).catch(() => {})`, 'SharedWorker'));
+      case 'shared-worker-websocket': return script(worker(`new WebSocket('ws://127.0.0.1:${port(tcp)}/')`, 'SharedWorker'));
     }
   };
 

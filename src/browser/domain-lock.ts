@@ -1,10 +1,13 @@
 /**
- * Domain lock (architecture.md 4.3), three layers:
+ * Domain lock (architecture.md 4.3): decides per request, and is what reports DOMAIN_BLOCKED and WRITE_BLOCKED.
+ * It does not see everything a page can send; the filtering proxy (filter-proxy.ts) underneath does. Layers:
  *  1. context.route: abort requests to non-allowlisted origins (before they are sent)
  *  2. navigation requests are fetched with maxRedirects: 0 and their Location checked (single-hop redirects)
- *  3. request events: detect redirect hops that bypassed the route (multi-hop chains) — after the fact
+ *  3. request events: detect redirect hops that bypassed the route; the proxy refuses them. Should one be
+ *     answered all the same, the call must stop
  */
 import type { BrowserContext, Page, Request, Route } from 'playwright';
+import { SIGN_IN_URL } from './filter-proxy.js';
 import { isWriteMethod } from '../http.js';
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
@@ -22,6 +25,8 @@ export interface DomainLock {
   blockWrites: boolean;
   /** HTTP method of the first write request aborted by `blockWrites`; the call must fail with WRITE_BLOCKED. */
   writeViolation: string | null;
+  /** Note the origin of a request that was refused (also called for the filtering proxy). */
+  record(origin: string): void;
   /** Clear what the previous call recorded (a context shared by the items of a batch, executor.ts). */
   reset(): void;
 }
@@ -30,6 +35,8 @@ export async function installDomainLock(
   context: BrowserContext,
   allowedOrigins: readonly string[],
   mainPage: () => Page | undefined,
+  /** Whether the filtering proxy refused this target. */
+  refused: (url: URL) => boolean,
 ): Promise<DomainLock> {
   const allowed = new Set(allowedOrigins);
   const lock: DomainLock = {
@@ -37,6 +44,7 @@ export async function installDomainLock(
     violation: null,
     blockWrites: false,
     writeViolation: null,
+    record: (origin) => record(origin),
     reset() {
       lock.blockedOrigins.length = 0;
       lock.violation = null;
@@ -76,7 +84,7 @@ export async function installDomainLock(
   async function handle(route: Route): Promise<void> {
     const req = route.request();
     const { scheme, origin } = originOf(req.url());
-    if (PASS_SCHEMES.has(scheme)) return route.continue();
+    if (PASS_SCHEMES.has(scheme) || req.url() === SIGN_IN_URL) return route.continue();
     if (!allowed.has(origin)) {
       flag(req, origin === 'null' ? scheme : origin);
       return route.abort('blockedbyclient');
@@ -113,6 +121,13 @@ export async function installDomainLock(
     const { scheme, origin } = originOf(req.url());
     if (PASS_SCHEMES.has(scheme) || allowed.has(origin)) return;
     flag(req, origin);
+  });
+
+  // An answer from outside that the proxy did not give: something got through.
+  context.on('response', (res) => {
+    if (!res.request().redirectedFrom()) return;
+    const u = new URL(res.url());
+    if (!PASS_SCHEMES.has(u.protocol) && !allowed.has(u.origin) && !refused(u)) lock.violation ??= u.origin;
   });
 
   await context.routeWebSocket(/.*/, (ws) => {

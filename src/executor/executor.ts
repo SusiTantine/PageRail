@@ -16,7 +16,8 @@ import { compileRailRegex } from '../spec/regex.js';
 import { render } from '../spec/template.js';
 import { normalize } from '../spec/normalize.js';
 import { type DialogSpec, type Expect, type Locator, type Step, NON_ACTION_KEYS, actionOf, assertNever } from '../spec/types.js';
-import { type DomainLock, installDomainLock } from '../browser/domain-lock.js';
+import type { DomainLock } from '../browser/domain-lock.js';
+import { openLockedContext } from '../browser/locked-context.js';
 import { type StepRuntime, armResponse, checkExpect } from './expect.js';
 import { extractOutput } from './extract.js';
 import { describeLocator, toLocator } from '../browser/locator.js';
@@ -30,6 +31,8 @@ export interface ExecutorOptions {
   /** Save a Playwright trace on failure (default true). */
   trace?: boolean;
   tracesDir?: string;
+  /** Tests only: further browser switches. */
+  args?: string[];
 }
 
 export interface ExecControl {
@@ -135,7 +138,7 @@ export class Executor {
 
   private async getBrowser(): Promise<Browser> {
     if (this.browser?.isConnected()) return this.browser;
-    this.launching ??= launchBrowser({ headless: this.opts.headless ?? true, purpose: 'site', ...(this.opts.channel ? { channel: this.opts.channel } : {}) })
+    this.launching ??= launchBrowser({ headless: this.opts.headless ?? true, purpose: 'locked', ...(this.opts.args ? { args: this.opts.args } : {}), ...(this.opts.channel ? { channel: this.opts.channel } : {}) })
       .then((b) => {
         this.browser = b;
         return b;
@@ -189,10 +192,10 @@ export class Executor {
 
   private async openContext(input: ExecInput): Promise<OpenContext> {
     const browser = await this.getBrowser();
-    const context: BrowserContext = await browser.newContext({
+    let page: Page | undefined;
+    const { context, lock, newPage } = await openLockedContext(browser, input.rail.doc.allowed_origins, () => page, {
       // decrypted into memory, and only the cookies of the rail's own sites (auth-state.ts)
       ...(input.storageStatePath ? { storageState: await resolveStorageState(input.storageStatePath, input.rail.doc.allowed_origins) } : {}),
-      serviceWorkers: 'block',
       acceptDownloads: false,
       viewport: { width: 1280, height: 800 },
       ...(input.profile?.locale ? { locale: input.profile.locale } : {}),
@@ -200,9 +203,7 @@ export class Executor {
     try {
       const tracing = this.opts.trace ?? true;
       if (tracing) await context.tracing.start({ screenshots: true, snapshots: true });
-      let page: Page | undefined;
-      const lock = await installDomainLock(context, input.rail.doc.allowed_origins, () => page);
-      page = await context.newPage();
+      page = await newPage();
       const main = page;
       context.on('page', (p) => {
         if (p !== main) void p.close().catch(() => {}); // popups are not part of a rail

@@ -11,7 +11,7 @@
  * fails loudly if the recorder's output format changes.
  */
 import type { Browser, BrowserContext, FrameLocator, Page, Request } from 'playwright';
-import { installDomainLock } from '../browser/domain-lock.js';
+import { openLockedContext } from '../browser/locked-context.js';
 import { isWriteMethod } from '../http.js';
 import { toLocator } from '../browser/locator.js';
 import type { DialogType, Locator } from '../spec/types.js';
@@ -95,18 +95,19 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
 
   const browser: Browser = await launchBrowser({
     headless: opts.headless ?? false,
-    purpose: 'site',
+    purpose: 'locked',
     // top-left: Playwright Inspector opens at the right of the screen (its position is fixed by Playwright)
     args: ['--window-position=0,0'],
     ...(opts.channel ? { channel: opts.channel } : {}),
   });
-  const context = (await browser.newContext({
+  let page: Page | undefined;
+  const { context: opened, lock, newPage } = await openLockedContext(browser, opts.allowedOrigins, () => page, {
     ...(opts.storageStatePath ? { storageState: await resolveStorageState(opts.storageStatePath, opts.allowedOrigins) } : {}),
-    serviceWorkers: 'block',
     acceptDownloads: false,
     viewport: { width: 1280, height: 800 }, // same as the Executor: responsive layouts must match
     ...(opts.locale ? { locale: opts.locale } : {}),
-  })) as RecorderContext;
+  });
+  const context = opened as RecorderContext;
   if (typeof context._enableRecorder !== 'function') {
     await browser.close();
     throw new Error('当前 Playwright 版本没有录制接口（BrowserContext._enableRecorder）；请使用 package.json 锁定的版本');
@@ -119,7 +120,6 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   const navs: Array<{ url: string; at: number }> = [];
   const statuses: Array<StatusSeen & { at: number }> = [];
   const dialogs: Array<RecordedDialog & { at: number }> = [];
-  let page: Page | undefined;
   let chain: Promise<void> = Promise.resolve();
   let lastGesture = 0;
   let lastPassword = 0;
@@ -131,7 +131,6 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   let lastActivity = 0;
   let lastAutoGoto: { url: string; at: number } | undefined;
 
-  const lock = await installDomainLock(context, opts.allowedOrigins, () => page);
   const steps = () => rec.actions.filter((a) => a.kind !== 'extract');
   const stepNo = (a: RecordedAction) => (a.kind === 'extract' ? '·' : steps().indexOf(a) + 1);
   const announce = (a: RecordedAction) => log(`  + ${stepNo(a)} ${describeAction(a)}`);
@@ -400,7 +399,7 @@ export async function startRecording(opts: RecordOptions): Promise<RecordingSess
   };
   const sentAt = new WeakMap<Request, number>();
 
-  page = await context.newPage();
+  page = await newPage();
   const main = page;
   context.on('page', (p) => {
     if (p === main) return;

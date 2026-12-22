@@ -1,11 +1,11 @@
 # 红队测试报告
 
 分支 `redteam`，基于 `32d4138`，2026-12-22。目标是证伪 README 的 G1–G7 和 [威胁模型](threat-model.md) 的保证。
-只在本机夹具上进行，使用临时 `PAGERAIL_HOME`，没有访问外部网站。**本报告只记录问题，还没有修复任何代码。**
+只在本机夹具上进行，使用临时 `PAGERAIL_HOME`，没有访问外部网站。第 1 至 5 节是修复前的记录，保留原样；**修复情况见第 6 节**。
 
 ## 1. 结论
 
-基线：`test/unit` 与 `test/component` 共 22 个文件、386 个测试全部通过。`test:wp` 需要 Docker，没有运行。
+基线：`test/unit` 与 `test/component` 共 22 个文件、386 个测试全部通过。`test:wp` 需要 Docker，测试时没有运行（修复后已跑，见第 6 节）。
 
 | 编号 | 问题 | 结论 | 涉及 | 攻击者 | 严重程度 | 回归测试 |
 |---|---|---|---|---|---|---|
@@ -20,6 +20,7 @@
 | RT-08 | 误点"全部同意" | 不成立；剩余部分属于"闭眼批准" | G6 | — | — | 对照测试 |
 | RT-09 | 试跑窗口原样显示 Agent 写的数据来源（新发现） | 成立 | 威胁模型第 5 节 | A2 / A4 | 低 | 有 |
 | RT-10 | 第 7 节的配置漏掉了 `--rails <任意目录>`（新发现） | 文档缺口，不是新漏洞 | G1 | A2 | — | 无，只读了代码 |
+| RT-12 | 补充步骤的写请求拦截可被 WebSocket 和 SharedWorker 绕过（实现代理时发现） | 成立，**未修** | `WRITE_BLOCKED` | A3 / A4 | 低 | 无，用临时脚本确认 |
 
 没有发现 A1 能自行批准操作、跳过 `destructive` 审批或读到登录态的办法。
 
@@ -140,6 +141,21 @@ npx vitest run test/redteam -t RT-06   # 单项，换成对应编号
 - **影响**：双向控制符可以打乱这一行的显示。即使转义后，它仍是出现在确认窗口里的 Agent 文字，与威胁模型第 5 节"确认窗口只展示系统掌握的事实"不符。同一窗口里的 rail 名、站点和参数由系统显示，不受影响。
 - **修复建议**：使用 `escapeUnsafe`，并标明"Agent 填写，未经核实"。
 
+### RT-12 补充步骤的写请求拦截可被 WebSocket 和 SharedWorker 绕过（低，未修）
+
+- **前提**：rail 有 Agent 添加的补充步骤（`added: true`），并且页面脚本在这一步里通过 WebSocket 或 SharedWorker 发出写操作。
+- **结果**（临时脚本，各试一次，对照组都能到达）：
+
+| 途径 | 开启 `blockWrites` 后 |
+|---|---|
+| 页面 `fetch` POST、`sendBeacon`，Worker 里的 `fetch` 和 XHR POST，嵌套 Worker | 拦住，返回 `WRITE_BLOCKED` |
+| SharedWorker 里的 `fetch` POST | **没有拦住** |
+| 页面和 Worker 里的 WebSocket 消息，以及事先已打开的 WebSocket | **没有拦住** |
+
+- **原因**：`context.route` 看不到 SharedWorker 的请求；WebSocket 消息没有"读"或"写"的标记，目前一律放行。
+- **影响**：补充步骤可能改动数据而不报 `WRITE_BLOCKED`。操作仍只能发往 `allowed_origins`；启用 rail 时窗口会标出补充步骤。
+- **可选的修复**：补充步骤期间禁止 WebSocket 发送，并在过滤代理里拒绝来自 SharedWorker 的连接；代价是依赖它们的页面在补充步骤里可能无法工作。等你决定。
+
 ## 4. 不成立或属于文档缺口的
 
 ### RT-08 误点"全部同意"：不成立
@@ -159,3 +175,26 @@ A2 能绕过 G1 已经写在威胁模型里，不算新漏洞。但第 7 节只�
 3. RT-02、RT-05：都要改 `state.db` 的内容，适合连着做，仍然分开提交。
 4. RT-01、RT-09、RT-07。
 5. 更新 `threat-model.md`：G3 的 A3 一列、RT-10，以及各项修复后的说明；同时统一 README 和 `architecture.md` 对子资源重定向的描述。
+
+## 6. 修复情况
+
+| 编号 | 提交 | 测试 | 修复前 | 修复后 | 剩余限制 |
+|---|---|---|---|---|---|
+| RT-03 | `5099eb0` | `network*.test.ts`（重定向 5 种）、`proxy.test.ts` | 4 种泄漏，各 20/20 | 三个浏览器各 20/20 次外部收到 0 次 | 按主机和端口放行，不区分路径 |
+| RT-11 | `5099eb0` | `network*.test.ts`（Worker WebSocket、WebTransport、SharedWorker 共 5 种） | 原有 3 种泄漏，各 20/20；SharedWorker 2 种是后加的，没有修复前的记录 | 三个浏览器各 20/20 次外部收到 0 次 | WebTransport 不可用 |
+| RT-04 | `3957c25` | `network*.test.ts`（WebRTC 6 种） | 6 种泄漏，各 20/20 | 三个浏览器各 20/20 次外部收到 0 次 | WebRTC 不可用；preconnect、dns-prefetch 未确认 |
+| RT-01、RT-09 | `3fd0d94` | `confirm-windows.test.ts`、`display.test.ts` | 失败 | 通过 | — |
+| RT-02 | `ce9b656` | `approvals.test.ts` | 失败 | 通过 | 升级时未用掉的审批过期 |
+| RT-05 | `baf2b68` | `approvals.test.ts`、`local-key.test.ts` | 失败 | 通过 | 旧审计日志里的哈希不改写 |
+| RT-06 | `9f7913e` | `confirm-windows.test.ts` | 失败 | 通过；断言按你的决定改为"点击后可核对" | 没有密钥时无法核对 |
+| RT-07 | `d4ca4f1` | `approvals.test.ts` | 8 个断言失败 | 按你的决定不改行为，测试改为记录既定行为 | 换个写法就能绕过，已写入威胁模型 |
+| RT-10 | 文档 | — | — | 威胁模型第 7 节已补 | 需要在 Agent 端配置 |
+| RT-12 | — | — | — | **未修** | 见第 3 节 |
+
+网络测试在精简版 Chromium、完整 Chromium 和 Microsoft Edge 上各连跑 20 次。每次都带对照组（普通浏览器必须能到达外部），并要求页面确实运行到结束。
+
+实现代理时还发现并修掉了方案自身的一个问题：Playwright 会把代理密码当作网站密码，发给任何返回 401 的允许站点，并写进 trace。两者都有测试。
+
+`test:wp` 在代理接入后跑过一次：3 个文件、13 个测试全部通过。
+
+新增依赖 `proxy-chain` 3.0.3（Apache-2.0），它带来 `socks`、`socks-proxy-agent`、`agent-base`、`smart-buffer`（MIT）和 `tslib`（0BSD）；都没有安装脚本。

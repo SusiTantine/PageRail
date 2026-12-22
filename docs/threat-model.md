@@ -33,10 +33,10 @@
 |---|---|---|---|---|
 | G1 只走轨道 | ✓ | ✗ 可以自己写文件到 `rails/`（运行中的服务会加载），或自己开浏览器 | ✓ | ◐ 录制得来的 rail 经接地检查和启用窗口；手写的 rail 经 `rail put` 的启用窗口 |
 | G2 宁停不猜 | ✓ | ✓（执行引擎的行为） | ✓ 同名诱饵按钮触发 `LOCATOR_AMBIGUOUS` | ◐ 期望写得太宽会"假成功"；R13、D12 拦住一部分 |
-| G3 域名锁 | ✓ | ✗ 可以不经 PageRail 访问网络 | ✓ 子资源、跳转、表单目标改写都被拦截 | ◐ `allowed_origins` 由 rail 决定；录制得来的 rail 由录制时的命令行固定（D1） |
+| G3 域名锁 | ✓ | ✗ 可以不经 PageRail 访问网络 | ✓ 子资源、跳转（含多跳）、表单目标改写、WebSocket、WebRTC、WebTransport 都到不了外部；测过的通道见第 5 节，没有测出结论的见第 9 节 | ◐ `allowed_origins` 由 rail 决定；录制得来的 rail 由录制时的命令行固定（D1） |
 | G4 凭证隔离 | ✓ | ◐ 文件加密、仅当前用户可读，但同一用户能向系统凭据存储要密钥 | ✓ 跨域外发被拦截；同源脚本见第 8 节 | ✓ |
 | G5 输出收窄 | ✓ | — | ◐ 写进声明字段的文字会原样返回，标注为不可信 | ◐ 字段越宽松，能带出的文字越多（R8 要求限长） |
-| G6 人工批准 | ✓ | ◐ 没有任何命令能批准；能直接改写 `state.db` 或模拟系统级点击的 Agent 仍做得到 | ✓ | ✓ 风险下限由录制决定，只能调高 |
+| G6 人工批准 | ✓ | ◐ 没有任何命令能批准；能直接改写 `state.db` 或模拟系统级点击的 Agent 仍做得到 | ✓ | ✓ 风险下限由录制决定，只能调高；审批只对当时那一版 rail 有效 |
 | G7 结果可追责 | ✓ | ✗ 可以改写审计日志 | ✓ | ✓ |
 
 A3 一列的实测结果见 [注入对比实验](../experiments/injection/README.md)。
@@ -48,7 +48,17 @@ A3 一列的实测结果见 [注入对比实验](../experiments/injection/README
 `pagerail deny` 保留，因为拒绝只会让操作更保守。
 
 **确认窗口只展示系统掌握的事实。** 启用 rail 时展示 rail 原文或改动、每一步对应的录制操作和录制时发出的写请求、风险下限及依据、Agent 相对录制骨架改了什么；不展示 Agent 写的说明，
-以免确认变成对 Agent 结论的背书。写入时如果文件已不是你看到的版本，就不写。
+以免确认变成对 Agent 结论的背书。唯一的例外是试跑窗口里的数据来源，它由 Agent 填写，窗口会标明"未经核实"。写入时如果文件已不是你看到的版本，就不写。
+
+**看到的就是实际的参数。** 各个确认窗口都会把不可见字符、首尾和连续的空格、换行显示成看得见的符号。审批窗口默认隐藏 `x-sensitive` 参数，你点击后才解密显示原值；没有可用密钥时不保存原值，窗口会写明"无法核对"。
+原值用 AES-256-GCM 加密，审批被处理或过期时删除；它不会出现在日志、审计、MCP 返回值和 `review` 命令的输出里。审批同时绑定参数和 rail 内容，批准之后 rail 变了，这条审批就失效。
+
+**域名锁分两层。** 上层是浏览器内的请求拦截，负责判断和报错（`DOMAIN_BLOCKED`、`WRITE_BLOCKED`）。它看不到子资源的重定向、Worker 里的 WebSocket、SharedWorker 的请求和 WebTransport，
+所以下面还有一个过滤代理：执行、试跑和录制时，浏览器的连接都要经过它，它只放行 `allowed_origins` 的主机和端口。代理退出、密码不对或上游代理不可用时，请求失败，不会改成直连。
+WebRTC 可以不走代理，因此另外用启动参数禁止它直接发 UDP，并从页面和 iframe 中移除 `RTCPeerConnection`。
+测试覆盖 16 种途径（重定向的图片、样式、`fetch`、`sendBeacon`、Worker；6 种 WebRTC；Worker 和 SharedWorker 里的请求与 WebSocket；页面和 Worker 里的 WebTransport），
+在 Playwright 精简版 Chromium、完整 Chromium 和 Microsoft Edge 上，白名单外的本机服务器都没有收到任何东西。
+**`pagerail login` 没有域名锁**：登录常常要跳转到别的网站（单点登录、验证码），而且全程由你自己操作。
 
 **编写 rail 时，Agent 提方案，系统校验。** `allowed_origins`、步骤序列和定位器必须来自录制（D1–D4）；风险下限由录制到的请求和你录制时的标注（Alt+Shift+W / D）决定，Agent 只能调高（D1、D11）；
 录制推断出的成功证据和重复调用的时间窗只能收紧（D12）；页面文字在录制包里标为不可信数据，不能作为调低风险的依据。被注入的 Agent 最坏只能把风险标得更高，多一次审批。
@@ -62,8 +72,10 @@ A3 一列的实测结果见 [注入对比实验](../experiments/injection/README
 
 ## 6. 已有的正面设计
 
-- 浏览器通过 pipe（`--remote-debugging-pipe`）启动，不监听任何 TCP 端口，本机其他进程无法连上去读 cookie 或操纵浏览器。修改代码时不要引入 `launchServer`、`--remote-debugging-port`、`connectOverCDP` 这类会暴露端口或接管外部浏览器的方式。
-- MCP 服务只走 stdio，不监听网络。
+- 浏览器不开放调试端口：它通过 pipe（`--remote-debugging-pipe`）启动，本机其他进程无法连上去读 cookie 或操纵浏览器。修改代码时不要引入 `launchServer`、`--remote-debugging-port`、`connectOverCDP` 这类会暴露端口或接管外部浏览器的方式。
+- 执行、试跑和录制期间，会有一个仅限本机、需要密码的过滤代理：只绑定 127.0.0.1 的随机端口，每个浏览器 context 一个随机密码，随 context 关闭。它只能连到 `allowed_origins`，不提供 cookie，也不能操纵浏览器；
+  HTTPS 仍是浏览器与网站之间端到端加密，代理只看到主机和端口。密码不写进日志和 trace，也不会发给要求登录的网站。
+- MCP 服务只走 stdio，不监听网络。除上面的过滤代理外，PageRail 不监听任何端口。
 - 执行路径上没有 LLM 调用：rail 怎么执行完全由 rail 文件决定。
 - 不使用浏览器的持久化配置目录（`launchPersistentContext`）。Playwright 启动 Chromium 时默认带 `--password-store=basic`（Linux）和 `--use-mock-keychain`（macOS），
   浏览器自身的 cookie 加密在这种情况下基本只是混淆；Windows 上走 DPAPI，同一用户的进程都能解密。所以浏览器加密不作为 PageRail 的安全保证，登录态由 PageRail 自己加密（第 5 节）。
@@ -77,6 +89,7 @@ A2 和你是同一个系统用户，PageRail 无法在技术上区分"你"和"�
 | 读出登录态，或调用系统凭据存储解密 | 读取 `~/.pagerail/`；读取系统凭据存储里服务名为 `pagerail` 的条目 |
 | 改写 `state.db` 把审批标成已批准 | 写入 `~/.pagerail/` |
 | 直接把文件写进 `rails/`，绕过启用窗口 | 写入 rails 目录（通过 `pagerail rail put` / `draft accept` 走窗口确认） |
+| 用 `pagerail run --rails <目录>` 或 `pagerail mcp --rails <目录>` 加载**任意目录**里的 rail：不经过启用窗口，并能使用已保存的登录态。只禁止写入 `rails/` 挡不住这一条 | 运行带 `--rails` 的 `pagerail` 命令，修改 MCP 配置里的启动参数 |
 | 用系统级自动化（模拟鼠标）点击确认窗口 | 屏幕控制、桌面自动化类工具 |
 | 自己开浏览器访问网站 | 不在 PageRail 的范围内；涉及登录态的部分由上面第一行覆盖 |
 
@@ -115,6 +128,8 @@ Agent 日常需要的 `pagerail review`、`pagerail draft accept` 等命令只�
 | 风险推断的盲区 | 用 GET 改数据、又不带防伪令牌、地址里也没有删除类词语的操作，录制推断不出写操作；这时靠你录制时用 Alt+Shift+W / D 标注 |
 | 换写法绕过重复检测和拒绝冷却 | 两者按参数的精确取值识别，**只防误操作，不防蓄意改写参数**。多一个空格、换一种 Unicode 写法或改一个字，就是另一个操作：非破坏性的 write 操作被拒绝后，换个写法可能**直接执行**，不再询问。每次都必须由人决定的操作，应把 rail 的风险标为 `destructive` |
 | dns-prefetch、preconnect | 网页可以提示浏览器提前解析域名或建立连接，域名锁不检查这两种提示。测试中即使不装域名锁也没有观察到解析或连接，所以既没有确认会泄露，也没有证明不会 |
+| 补充步骤里的写操作 | Agent 添加的补充步骤不允许发写请求（`WRITE_BLOCKED`），但只检查页面、iframe 和普通 Worker 的 HTTP 请求。通过 WebSocket 发送的操作，以及 SharedWorker 发出的写请求，目前拦不住。启用 rail 时请留意窗口里标出的补充步骤 |
+| 过滤代理按主机和端口判断 | 它不区分同一主机和端口上的不同路径，也不检查主机名解析到哪个地址。数据仍可发往 `allowed_origins` 里的任何主机，所以这个列表应尽量短 |
 | 本地敏感文件 | 失败轨迹（trace）含页面内容和 cookie，只在失败时保留，存放在 `~/.pagerail/traces/`，同样需要第 7 节的配置 |
 
 ## 10. 审计日志
@@ -124,19 +139,28 @@ Agent 日常需要的 `pagerail review`、`pagerail draft accept` 等命令只�
 ```json
 {"ts":"2026-12-10T08:00:00.000Z","call_id":"c_01J…","rail":"wp_create_draft","origin":"mcp","params_hash":"…",
  "params":{"title":"…"},"status":"SUCCEEDED","code":null,"side_effect":"committed",
- "approval_id":null,"duration_ms":4210,"steps_done":3,"blocked_requests":2,"trace":null}
+ "approval_id":null,"duration_ms":4210,"steps_done":3,"blocked_requests":["https://cdn.example.com"],"trace":null}
 ```
 
 | 字段 | 含义 |
 |---|---|
 | `ts`、`call_id`、`rail` | 时间、调用编号、rail 名称 |
 | `origin` | 调用来源：`mcp` 或 `cli` |
-| `params_hash`、`params` | 参数的哈希与参数本身；`x-sensitive: true` 的参数记为 `"***"` |
+| `params_hash`、`params` | 参数的哈希与参数本身；`x-sensitive: true` 的参数记为 `"***"`。哈希以 `h1:` 开头，用本机密钥计算（HMAC-SHA-256），只拿到日志的人无法靠逐个尝试还原敏感参数 |
 | `status`、`code` | 结果状态与错误码 |
 | `side_effect` | `none` / `unknown` / `committed` |
 | `approval_id` | 本次使用的审批 |
 | `duration_ms`、`steps_done` | 用时与完成的步骤数 |
-| `blocked_requests` | 被域名锁拦下的请求数 |
+| `blocked_requests` | 被域名锁拦下的来源，不含路径。`connect://主机:端口` 表示过滤代理拒绝的连接，它不知道连接的用途。这些拦截不会让调用失败；主框架要离开 `allowed_origins` 时才会以 `DOMAIN_BLOCKED` 失败 |
 | `trace` | 失败轨迹的路径（不含内容） |
 
 日志不含登录态和页面内容。它和 `state.db` 一样是普通文件：对 A2 来说可以改写，需要第 7 节的配置才能作为可信记录。
+
+**从旧版本升级**：
+
+- 升级前写下的审计日志不会改写，里面的 `params_hash` 是不带密钥的哈希，敏感参数取值范围小时仍可被枚举。介意的话请自行删除旧日志。
+- `state.db` 里的旧哈希在第一次启动时原地转换，重复检测和拒绝冷却的记录都保留。
+- 升级前还没用掉的审批会过期，需要重新申请，因为旧记录里没有 rail 内容的哈希。
+- 哈希密钥由系统凭据存储（或 `PAGERAIL_STATE_KEY`）里的主密钥派生；没有主密钥的环境使用 `~/.pagerail/local.key`，它和 `state.db` 放在一起，只能防住单独拿到日志或数据库的人。
+  密钥丢失或更换后，无法再判断是否重复，调用会以 `CONFIG_INVALID` 拒绝执行。
+- 过期审批的密文由运行中的 PageRail 清除；没有进程运行时，要等下次启动。

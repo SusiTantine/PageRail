@@ -5,7 +5,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：第一版（v0.1.0）已完成。** 端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
+**状态：第一版（v0.1.0）已完成。** 端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（域名锁与过滤代理、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
 
 ---
 
@@ -26,7 +26,7 @@
 | 多处校验在不确定时默认"假定成功" | 每个关键步骤带后置断言，不满足即停止（fail-stop） |
 | 元素匹配在特定输入下会退化为宽松子串匹配 | Playwright 严格定位：0 个或多于 1 个匹配都直接失败 |
 | 同一工具每个进程只能成功调用一次；并发调用会挂死 | 每次调用新建 BrowserContext；跨进程全局串行队列 + 超时 |
-| MCP SSE 监听 `0.0.0.0` 且无鉴权 | 默认 stdio 传输，不开网络端口 |
+| MCP SSE 监听 `0.0.0.0` 且无鉴权 | 默认 stdio 传输，MCP 服务不开网络端口 |
 | 工作流最后一步强制调用 LLM 提取 | 执行路径零 LLM 调用 |
 
 ## 核心保证
@@ -35,11 +35,13 @@ PageRail 对 Agent 承诺以下行为，每一条都配有自动化测试（各�
 
 - **G1 只走轨道**：Agent 只能调用已注册的 rail，只能填 rail 声明的参数，参数必须通过 JSON Schema 校验。
 - **G2 宁停不猜**：元素找不到、找到多个、断言不满足、登录态过期，立即停止并返回明确的错误码，不重试、不"智能修复"。
-- **G3 域名锁**：浏览器只能访问 rail 声明的 origin，其他请求在网络层被拦截；经服务器重定向绕过拦截的请求会被检测到，调用立即停止。
+- **G3 域名锁**：执行、试跑和录制时，浏览器只能连接 rail 声明的 origin。其他请求在发出前被拦截，包括重定向、WebSocket、WebRTC 和 WebTransport；页面本身要离开这些 origin 时，调用以 `DOMAIN_BLOCKED` 停止。
+  `pagerail login` 不受此限制。测过哪些途径、还有哪些没有结论，见[威胁模型](docs/threat-model.md)第 5、9 节。
 - **G4 凭证隔离**：登录态由人手动登录后保存在本地，不会出现在任何 MCP 返回值和日志中。保存时只留该站点的 cookie，用系统凭据存储（Windows 凭据管理器、macOS 钥匙串等）里的密钥加密，文件只有当前用户可读。
   如果 Agent 拥有本机 shell，它和你是同一个系统用户，加密只能提高门槛；还需要在 Agent 端禁止它读取 `~/.pagerail` 目录（见[威胁模型](docs/threat-model.md)）。
 - **G5 输出收窄**：返回给 Agent 的只有声明过的、类型确定、长度有限的字段，并标注为"来自页面、不可信"。
-- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截、记下来，一批做完后由用户在审批窗口里逐条决定是否放行；Agent 无法自行批准。
+- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截、记下来，一批做完后由用户在审批窗口里逐条决定是否放行；Agent 不能通过 MCP 或 PageRail 的命令自行批准。审批只对当时的参数和 rail 内容有效；敏感参数默认隐藏，点击可核对原值。
+  重复检测按参数的精确取值识别，只防误操作：换个写法就是另一个操作，非破坏性的操作会直接执行。每次都必须由人决定的操作，请把风险标为 `destructive`。
 - **G7 结果可追责**：每次调用写入审计日志；失败时告诉 Agent 副作用是否可能已发生（`side_effect: none | unknown | committed`）。
 
 ## 怎么工作
@@ -224,8 +226,10 @@ pagerail draft accept wp_my_draft
 
 - `PAGERAIL_PROXY`：代理地址，支持 `http://`、`https://`、`socks5://`；需要认证时写成 `http://用户名:密码@主机:端口`（socks5 不支持带用户名密码）。
 - `PAGERAIL_PROXY_BYPASS`（可选）：不走代理的地址，逗号分隔，如 `.corp.example.com,10.0.0.5`。本机（`localhost`、`127.0.0.1`、`::1`）始终不走代理。
-- 浏览器本身会跟随系统代理，但 PageRail 为域名锁代发的页面请求不会；系统设了代理、网站必须经代理才能访问时，不设置这个变量会出现"页面无法访问"。
+- **需要代理才能上网时，必须设置 `PAGERAIL_PROXY`**：执行、试跑和录制不跟随系统代理，不设置会出现"页面无法访问"。代理不可用时调用失败，不会改成直连。
 - 地址写错时不会悄悄改成直连：MCP 服务启动时、命令打开浏览器前就会报错并说明原因。
+
+依赖 WebRTC 或 WebTransport 的网站（如视频会议、部分实时协作功能）不可用：这两种连接可以绕开域名限制，PageRail 会禁止它们。普通 WebSocket 可以使用。
 
 每个 rail 是一个 tool。同一个 rail 要做很多次时（比如按表格逐行录入），Agent 可以把多组参数放进 `_items` 一次提交，
 PageRail 按顺序逐条执行，每一条的规则和单独调用完全一样；遇到执行失败、登录失效或结果不明会整批停下，不会接着往下做。
@@ -255,6 +259,7 @@ pagerail deny K7Q2M9XD      # 拒绝
 ```bash
 npm run test:unit  # 只跑单元测试（不启动浏览器）
 npm test            # 单元测试 + Executor / 录制器组件测试（本地夹具站点，无需 Docker）
+npx vitest run test/redteam  # 红队测试：外泄途径、代理、审批窗口（也包含在 npm test 里；Edge 没安装时跳过对应部分）
 npm run test:wp     # 对 Docker WordPress 的端到端测试（含录制→回放），用 wp-cli 直接查库判定结果
 ```
 

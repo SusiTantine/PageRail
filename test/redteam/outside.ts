@@ -21,6 +21,8 @@ export type Channel = (typeof REDIRECTS)[number] | (typeof RTC)[number] | (typeo
 
 export interface Outside {
   site: string;
+  /** The TCP (TURN) server, as the filtering proxy reports it. */
+  tcp: string;
   /** Everything the outside received, e.g. "http /hop". */
   received: string[];
   close(): Promise<void>;
@@ -97,6 +99,7 @@ export async function startOutside(): Promise<Outside> {
 
   return {
     site: `http://localhost:${port(allowed)}`,
+    tcp: `connect://127.0.0.1:${port(tcp)}`,
     received,
     close: async () => {
       for (const s of sockets) s.destroy();

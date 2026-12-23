@@ -60,6 +60,9 @@ WebRTC 可以不走代理，因此另外用启动参数禁止它直接发 UDP，
 在 Playwright 精简版 Chromium、完整 Chromium 和 Microsoft Edge 上，白名单外的本机服务器都没有收到任何东西。
 **`pagerail login` 没有域名锁**：登录常常要跳转到别的网站（单点登录、验证码），而且全程由你自己操作。
 
+**代理的用户名和密码只留在代理模块里。** `PAGERAIL_PROXY` 带密码时，浏览器和 Playwright 只拿到本机代理的一次性密码，真实密码由 PageRail 自己的代理交给上游。
+执行、试跑和录制经过上面的过滤代理；`login` 经过一个不限制域名的中转代理，它同样只绑 127.0.0.1，随浏览器关闭。真实密码不会出现在错误信息、日志和 trace 里，也不会发给返回 401 的网站。
+
 **编写 rail 时，Agent 提方案，系统校验。** `allowed_origins`、步骤序列和定位器必须来自录制（D1–D4）；风险下限由录制到的请求和你录制时的标注（Alt+Shift+W / D）决定，Agent 只能调高（D1、D11）；
 录制推断出的成功证据和重复调用的时间窗只能收紧（D12）；页面文字在录制包里标为不可信数据，不能作为调低风险的依据。被注入的 Agent 最坏只能把风险标得更高，多一次审批。
 
@@ -73,9 +76,10 @@ WebRTC 可以不走代理，因此另外用启动参数禁止它直接发 UDP，
 ## 6. 已有的正面设计
 
 - 浏览器不开放调试端口：它通过 pipe（`--remote-debugging-pipe`）启动，本机其他进程无法连上去读 cookie 或操纵浏览器。修改代码时不要引入 `launchServer`、`--remote-debugging-port`、`connectOverCDP` 这类会暴露端口或接管外部浏览器的方式。
+- `pagerail login` 只在 `PAGERAIL_PROXY` 带用户名密码时启动一个中转代理。它不限制域名，其余与下面的过滤代理相同；没有一次性密码的本机程序不能借它上网。
 - 执行、试跑和录制期间，会有一个仅限本机、需要密码的过滤代理：只绑定 127.0.0.1 的随机端口，每个浏览器 context 一个随机密码，随 context 关闭。它只能连到 `allowed_origins`，不提供 cookie，也不能操纵浏览器；
   HTTPS 仍是浏览器与网站之间端到端加密，代理只看到主机和端口。密码不写进日志和 trace，也不会发给要求登录的网站。
-- MCP 服务只走 stdio，不监听网络。除上面的过滤代理外，PageRail 不监听任何端口。
+- MCP 服务只走 stdio，不监听网络。除上面两种代理外，PageRail 不监听任何端口。
 - 执行路径上没有 LLM 调用：rail 怎么执行完全由 rail 文件决定。
 - 不使用浏览器的持久化配置目录（`launchPersistentContext`）。Playwright 启动 Chromium 时默认带 `--password-store=basic`（Linux）和 `--use-mock-keychain`（macOS），
   浏览器自身的 cookie 加密在这种情况下基本只是混淆；Windows 上走 DPAPI，同一用户的进程都能解密。所以浏览器加密不作为 PageRail 的安全保证，登录态由 PageRail 自己加密（第 5 节）。
@@ -128,7 +132,9 @@ Agent 日常需要的 `pagerail review`、`pagerail draft accept` 等命令只�
 | 风险推断的盲区 | 用 GET 改数据、又不带防伪令牌、地址里也没有删除类词语的操作，录制推断不出写操作；这时靠你录制时用 Alt+Shift+W / D 标注 |
 | 换写法绕过重复检测和拒绝冷却 | 两者按参数的精确取值识别，**只防误操作，不防蓄意改写参数**。多一个空格、换一种 Unicode 写法或改一个字，就是另一个操作：非破坏性的 write 操作被拒绝后，换个写法可能**直接执行**，不再询问。每次都必须由人决定的操作，应把 rail 的风险标为 `destructive` |
 | dns-prefetch、preconnect | 网页可以提示浏览器提前解析域名或建立连接，域名锁不检查这两种提示。测试中即使不装域名锁也没有观察到解析或连接，所以既没有确认会泄露，也没有证明不会 |
-| 补充步骤里的写操作 | Agent 添加的补充步骤不允许发写请求（`WRITE_BLOCKED`），但只检查页面、iframe 和普通 Worker 的 HTTP 请求。通过 WebSocket 发送的操作，以及 SharedWorker 发出的写请求，目前拦不住。启用 rail 时请留意窗口里标出的补充步骤 |
+| 补充步骤里的写操作 | `WRITE_BLOCKED` **不能保证补充步骤不写数据**。它只拦页面、iframe 和普通 Worker 发出的 HTTP 写请求，不覆盖 WebSocket 消息和 SharedWorker 的请求，也认不出用 GET 改数据的操作。这是已知限制，测试 `added-steps.test.ts` 记录了这一行为。启用 rail 时请留意窗口里标出的补充步骤 |
+| 依赖 Playwright 内部结构的补丁 | Playwright 1.61 会把代理密码发给返回 401 的网站，并写进 trace。PageRail 用一个依赖其内部结构的补丁，把本机代理的一次性密码限定在代理自己的地址。结构对不上时直接报错，不会带着风险运行；真实的上游密码不依赖这个补丁。上游从 1.65 起修复，但升级会影响录制器，所以暂时锁定 1.61.1 |
+| 自带的 Chromium 版本较旧 | 版本随 Playwright 锁定（目前是 149），得不到之后的安全更新，而它要打开真实网站。日常运行建议用 `--channel msedge`，由系统更新浏览器 |
 | 过滤代理按主机和端口判断 | 它不区分同一主机和端口上的不同路径，也不检查主机名解析到哪个地址。数据仍可发往 `allowed_origins` 里的任何主机，所以这个列表应尽量短 |
 | 本地敏感文件 | 失败轨迹（trace）含页面内容和 cookie，只在失败时保留，存放在 `~/.pagerail/traces/`，同样需要第 7 节的配置 |
 

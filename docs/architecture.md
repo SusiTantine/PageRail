@@ -354,12 +354,15 @@ interface ExecResult {
 - **过滤代理**（基于 `proxy-chain`）：绑定 127.0.0.1 随机端口，每个 context 一个随机密码，随 context 关闭；默认拒绝。HTTPS 只看得到主机和端口，不解密、不缓冲。
   - 浏览器自身的代理设成一个不可用的地址，忘了给 context 配代理时什么都连不上；代理退出或认证失败时也一样，不会退回直连。本机地址同样走代理（`<-loopback>`）。
   - 打开页面后先访问一次代理自己应答的地址（`SIGN_IN_URL`），让浏览器记住密码；否则第一个连接恰好是 WebSocket 或带请求体的请求时会失败。
-  - Playwright 会把代理密码复制成通用的 HTTP 凭据，发给任何返回 401 的网站，并写进 trace。`confinePassword` 把它限定到上面那个地址，并设为不可枚举；Playwright 内部结构变化时直接报错，不带着风险继续。
+  - Playwright 会把代理密码复制成通用的 HTTP 凭据，发给任何返回 401 的网站，并写进 trace。`proxied-context.ts` 的 `confinePassword` 把它限定到上面那个地址，并设为不可枚举；Playwright 内部结构变化时直接报错，不带着风险继续。
 - **WebRTC** 的 UDP 不走代理：启动参数 `disable_non_proxied_udp` 禁止它，页面和 iframe 里的 `RTCPeerConnection` 也被移除。WebTransport 走 QUIC，在代理后面无法连接。
 - 实测确认第 2 层不改变正常行为：POST 表单的请求体、302 跳转、`Set-Cookie`、后续请求携带的 cookie 都与不拦截时一致，每个请求只发出一次。
 - 第 2 层只用于导航请求：`route.fetch` 会把响应完整读入内存，不适合流式响应和大文件。
 - 用户的代理 `PAGERAIL_PROXY`（可选 `PAGERAIL_PROXY_BYPASS`，见 `proxy.ts`）只用于过滤代理到网站这一段；这一段里本机地址不走用户代理。系统代理不会被使用。
-- `login` 没有域名锁和过滤代理：登录常常要跳转到别的网站，且全程由人操作。它的浏览器直接使用 `PAGERAIL_PROXY`。
+- `login` 没有域名锁和过滤代理：登录常常要跳转到别的网站，且全程由人操作。它的浏览器直接使用 `PAGERAIL_PROXY`；
+  带用户名密码时改经中转代理（`startRelayProxy`），不限制域名，仍遵守 `PAGERAIL_PROXY_BYPASS`，上游不可用时报错，不退回直连。
+- **真实的上游凭据只有 `proxy.ts` 和 `filter-proxy.ts` 能读到**：`proxyFromEnv` 只返回地址、绕过列表和"是否需要密码"；浏览器进程的环境变量里也没有 `PAGERAIL_PROXY` 和 `PAGERAIL_STATE_KEY`。
+  `test/redteam/credentials.test.ts` 检查每个启动浏览器的入口传给 Playwright 的参数；新增入口而没有加进测试时，它会失败。
 - 主框架被第一层拦截 → `DOMAIN_BLOCKED`；子资源（外部字体、头像等）被拦截只记录、不失败。
 - `context.routeWebSocket` 关闭非白名单的 WebSocket（只作用于调用之后新建的连接，因此在打开页面前注册）。
 - 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭、记录。
@@ -583,7 +586,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | D12 | E | 录制推断的下限只能收紧：基线草稿在最后一个 commit 步骤上推断出的成功证据（response / url_matches / text）不能去掉；`url_matches` 模式不能宽泛到网站上随便一个地址都满足；幂等时间窗不能短于默认的 10 分钟（幂等键是参数的函数，任何写法都不比默认的"全部参数"宽松） |
 
 **补充步骤**：录制漏掉的少量步骤，Agent 可以在作者同意后补充（AGENT.md 要求先在对话里申请，PageRail 无法核实这一点）。它们受三道约束：
-静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截一切写请求（`WRITE_BLOCKED`，试跑和正式调用都生效）；
+静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截页面、iframe 和普通 Worker 的 HTTP 写请求（`WRITE_BLOCKED`，试跑和正式调用都生效；不覆盖 WebSocket 和 SharedWorker）；
 含补充步骤的草稿必须在当前版本上试跑成功过，`draft accept` 才会启用。
 
 参数取值的还原：把模板串转成正则（已知参数代入其值，未知参数为捕获组；`goto` 中按 URL 编码比较），与录制到的字符串匹配；
@@ -751,7 +754,8 @@ PageRail/
                  audit.ts  ids.ts
     executor/    executor.ts  expect.ts  extract.ts
     browser/     launch.ts（唯一启动 Chromium 处）  locked-context.ts（执行、试跑、录制用的 context）
-                 domain-lock.ts（请求拦截）  filter-proxy.ts（过滤代理）  proxy.ts（用户的代理）  locator.ts
+                 proxied-context.ts（经本机代理的 context，login 也用）
+                 domain-lock.ts（请求拦截）  filter-proxy.ts（过滤代理与中转代理）  proxy.ts（用户的代理）  locator.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
                  trial-confirm.ts（试跑前确认）  browser-confirm.ts（共用的可信点击判定）

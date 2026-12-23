@@ -212,7 +212,8 @@ Playwright 在每个动作前会自动等待元素满足可操作条件（已挂
 ```
 
 - 只能使用 `goto`、`click`、`fill`、`clear`、`select`、`check`、`uncheck`、`press`、`hover`；不能是 commit 步骤，不能声明 `dialog`，必须写 `description`；一个 rail 最多 3 个（R21）。`assert` / `wait_for` 本来就不需要对应录制操作，不标 `added`。
-- **执行时不能写入**：从补充步骤开始，到下一个非补充步骤开始为止，页面发出的写请求（GET / HEAD / OPTIONS 以外的方法）在发出前被拦下，调用以 `WRITE_BLOCKED` 失败。试跑和正式调用都是如此。
+- **执行时拦截 HTTP 写请求**：从补充步骤开始，到下一个非补充步骤开始为止，页面、iframe 和普通 Worker 发出的写请求（GET / HEAD / OPTIONS 以外的方法）在发出前被拦下，调用以 `WRITE_BLOCKED` 失败。试跑和正式调用都是如此。
+  **不覆盖 WebSocket 消息和 SharedWorker 的请求**，也认不出用 GET 改数据的操作，所以这不等于"补充步骤不能写数据"。网站用这些方式保存数据时，不要添加可能触发保存的补充步骤。
 - 接地检查不核对补充步骤，而是逐个列为 warning（D10），供人审阅；含补充步骤的 rail 启用前必须在当前版本上试跑成功过。
 
 ## 4. 期望（Expect）

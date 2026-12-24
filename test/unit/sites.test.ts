@@ -151,6 +151,26 @@ describe('site put / rm', () => {
     expect(putSite(railsDir, 'Bad', { title: 'x', url: 'https://a.example/' }, s).status).toBe('invalid');
   });
 
+  it('refuses to move a site to another host while a rail takes its allowed_origins from it', () => {
+    const s = store();
+    putSite(railsDir, 'hr', { title: '人事系统', url: 'https://oa.example.com/' }, s);
+    writeRail(railDoc()); // no allowed_origins of its own, no profile
+    const id = pending(s, 'hr_find_person');
+    const before = readFileSync(join(railsDir, 'sites.yaml'), 'utf8');
+    for (const url of ['https://attacker.example/', 'http://oa.example.com/', 'https://oa.example.com:8443/']) {
+      const r = putSite(railsDir, 'hr', { title: '人事系统', url }, s);
+      expect(r.status, url).toBe('invalid');
+      expect(JSON.stringify(r)).toContain('hr_find_person');
+      expect(JSON.stringify(r)).toContain('allowed_origins');
+    }
+    expect(readFileSync(join(railsDir, 'sites.yaml'), 'utf8')).toBe(before);
+    expect(s.getApproval(id)?.status).toBe('pending');
+
+    // a rail that lists both hosts itself was confirmed with both: the site may move between them
+    writeRail(railDoc({ allowed_origins: ['https://oa.example.com', 'https://hr.example.com'], steps: [{ goto: 'https://oa.example.com/search?q={{q}}' }] }));
+    expect(putSite(railsDir, 'hr', { title: '人事系统', url: 'https://hr.example.com/' }, s)).toMatchObject({ status: 'replaced', expired_approvals: 1 });
+  });
+
   it('removes a site only when no rail uses it', () => {
     const s = store();
     putSite(railsDir, 'hr', { title: '人事系统', url: 'https://oa.example.com/' }, s);

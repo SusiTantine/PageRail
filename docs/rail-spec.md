@@ -462,7 +462,7 @@ hr:
 - **代号**：`^[a-z][a-z0-9]{1,15}$`，只含小写字母和数字，**不含下划线**，这样 rail 名中第一个 `_` 之前就是代号，读起来没有歧义。
 - **它用来做什么**：
   - Agent 选工具：工具说明末尾写着站点名称和一个简短标签（主机名加路径，不含查询参数，最多 40 字符），完整地址只在 MCP 服务说明（`instructions`）里出现一次；
-  - rail 的 `allowed_origins` 默认取站点地址；
+  - rail 的 `allowed_origins` 默认取站点地址。省略它的 rail 存在时，站点不能换到另一个 origin，所以建议写明；
   - 录制时 `--site` 决定录制的网站、起始页面和 rail 名前缀。
 - **与登录 profile 分开**：站点表随 rail 一起分享和版本管理；登录 profile（第 9 节）属于每个人自己的电脑，不随 rail 分享。
 - **修改**：用 `pagerail site put <代号> --title … --url …` / `pagerail site rm <代号>`，不要直接改文件（architecture.md 4.5）：

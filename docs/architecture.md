@@ -454,12 +454,12 @@ trace 中包含 cookie 与页面内容，**永远不返回给 Agent**。
 | `pagerail rail put <file>` | 新增 rail，或替换同名 rail：先编译与静态检查，通过后打开确认窗口（替换时显示改动），作者点击"启用"才以 `<name>.rail.yaml` 写入（先写临时文件再改名）；旧版本备份到 `~/.pagerail/rail-history/`，该 rail 的 pending / approved 审批作废 |
 | `pagerail rail rm <name>` | 删除 rail：文件备份到 `~/.pagerail/rail-history/` 后删除，审批作废 |
 | `pagerail site ls [--url <链接>]` | 列出站点表（JSON：代号、名称、地址、各站点的 rail）；`--url` 只返回该链接所属的站点 |
-| `pagerail site put <code> --title … --url …` | 登记站点，或修改名称、地址：用新表检查引用它的 rail，全部通过才写入；旧表备份，地址变化时这些 rail 的审批作废 |
+| `pagerail site put <code> --title … --url …` | 登记站点，或修改名称、地址：用新表检查引用它的 rail，全部通过才写入；会让没写 `allowed_origins` 的 rail 换到别的网站时拒绝；旧表备份，地址变化时这些 rail 的审批作废 |
 | `pagerail site rm <code>` | 删除没有 rail 引用的站点 |
 
 `rail put` / `rm`、`site put` / `rm` 与 `draft accept` 共用同一套写入逻辑（`src/rails/admin.ts`）。作者的 Agent 在对话中得到作者明确许可后可以运行它们（`skills/pagerail/SKILL.md`）；
 新增或修改 rail（`rail put`、`draft accept`）还要作者在确认窗口（`src/confirm/rail-confirm.ts`）里点击"启用"：窗口只认真实点击，写入时如果文件已不是作者看到的版本则不写。
-删除 rail、增删改站点不弹窗：删除只会减少 Agent 能做的事；站点地址变化时，引用它的 rail 必须仍能通过检查（地址须在 `allowed_origins` 中），不能借此放宽域名锁。
+删除 rail、增删改站点不弹窗：删除只会减少 Agent 能做的事；站点地址变化时，引用它的 rail 必须仍能通过检查（地址须在 `allowed_origins` 中）；省略了 `allowed_origins` 的 rail 以站点地址为准，所以有这样的 rail 时不能换到另一个 origin，须先用 `rail put` 写明并由作者确认。
 运行中的 MCP 服务通过热重载（4.4）自动生效。
 
 ### 4.6 Recorder

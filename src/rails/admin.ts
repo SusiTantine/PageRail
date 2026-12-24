@@ -107,7 +107,8 @@ export function putRail(railsDir: string, source: string, store: Store, opts: Pu
 
 /**
  * Add a site, or change its name or address. Refused when a rail of this site would no longer compile
- * (e.g. the new address is not among its allowed_origins). Approvals of the site's rails expire on a change
+ * (e.g. the new address is not among its allowed_origins), or would be allowed on another website: a rail that
+ * leaves allowed_origins out takes it from here, and that is for the person to confirm (`rail put`). Approvals of the site's rails expire on a change
  * of address: they were given for operations on the old one.
  */
 export function putSite(railsDir: string, code: string, entry: { title: string; url: string }, store: Store): SitePutResult {
@@ -132,6 +133,13 @@ export function putSite(railsDir: string, code: string, entry: { title: string; 
   if (broken.length) {
     const why = after.failures.flatMap((f) => f.diagnostics.filter((d) => d.level === 'error').map((d) => `${f.file ?? ''}${formatDiagnostic(d)}`.trim()));
     return { status: 'invalid', errors: [`修改后这些 rail 无法通过检查：${broken.map((r) => r.doc.name).join('、')}`, ...why] };
+  }
+
+  const origins = new Map(after.rails.map((r) => [r.doc.name, r.doc.allowed_origins.join(' ')]));
+  const moved = before.rails.filter((r) => origins.get(r.doc.name) !== r.doc.allowed_origins.join(' ')).map((r) => r.doc.name);
+  if (moved.length) {
+    return { status: 'invalid', errors: [`这些 rail 没有写 allowed_origins，改站点地址会让它们改去操作另一个网站：${moved.join('、')}。`
+      + `请先在 rail 里写明 allowed_origins（同时包含新旧地址），用 pagerail rail put 由用户确认后，再修改站点`] };
   }
 
   const file = sitesFile(railsDir);

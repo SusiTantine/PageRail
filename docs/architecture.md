@@ -151,8 +151,7 @@ Agent            MCP/Gateway                  Store                审批窗口
 ```ts
 interface CallRequest {
   rail: string;
-  params: unknown;            // 未经校验的原始输入
-  approvalId?: string;        // 从 params._approval_id 中取出，不参与参数哈希与幂等键
+  params: unknown;            // 未经校验的原始输入；可含 _approval_id，取出后不参与参数哈希与幂等键
   origin: 'mcp' | 'cli';
   signal?: AbortSignal;       // 客户端取消
   onProgress?: (done: number, total: number) => void;
@@ -175,7 +174,7 @@ interface Gateway {
 
 **(3) 幂等与碰撞**
 
-- **幂等键** = `sha256(JSON.stringify([rail名, ...渲染值]))`：
+- **幂等键** = `JSON.stringify([rail名, ...渲染值])` 的带本机密钥的哈希（HMAC-SHA-256，`src/gateway/ids.ts` 的 `keyedHash`）：
   - 渲染值来自 `idempotency.key`（模板列表，rail-spec.md 第 6 节）；未声明时为全部参数按属性名排序后的值；
   - 字符串做 NFC 合成，不做空白合并（`"hello  world"` 与 `"hello world"` 视为不同标题）；
   - 用 JSON 数组而不是字符串拼接，避免 `"x"+"yz"` 与 `"xy"+"z"` 撞键。
@@ -346,7 +345,7 @@ interface ExecResult {
 |---|---|---|---|
 | 1. 拦截 | `context.route('**/*')`：origin 不在 `allowed_origins` 中 → `route.abort('blockedbyclient')` | 直接请求、子资源 | 事前阻止并记录 |
 | 2. 重定向预检 | 对白名单内的**导航请求**，用 `route.fetch({ maxRedirects: 0 })` 代为发出，读取 3xx 响应的 `Location`：指向白名单外 → abort；否则 `route.fulfill({ response })` | 导航的单跳重定向 | 事前阻止并记录 |
-| 3. 检测 | `context.on('request')`（重定向产生的新请求可由 `request.redirectedFrom()` 识别）+ 主框架 `framenavigated` | 多跳重定向链 | 报告 `DOMAIN_BLOCKED`；请求本身由第 4 层拦下。万一收到了白名单外的响应，调用也停止 |
+| 3. 检测 | `context.on('request')`（重定向产生的新请求可由 `request.redirectedFrom()` 识别）+ `context.on('response')` | 多跳重定向链 | 报告 `DOMAIN_BLOCKED`；请求本身由第 4 层拦下。万一收到了白名单外的响应，调用也停止 |
 | 4. 过滤代理 | 每个 context 一个本机代理，只放行 `allowed_origins` 的主机和端口 | 浏览器的全部 TCP 连接，包括前三层看不到的：子资源重定向、Worker 的 WebSocket、SharedWorker | 事前阻止，记入 `blocked_requests`，不中断调用 |
 
 - 实测确认：响应为重定向时，route handler **只对第一个 URL 调用**；浏览器跟随重定向发出的后续请求不经过 route。SharedWorker 的请求也不经过 route。
@@ -365,7 +364,7 @@ interface ExecResult {
   `test/redteam/credentials.test.ts` 检查每个启动浏览器的入口传给 Playwright 的参数；新增入口而没有加进测试时，它会失败。
 - 主框架被第一层拦截 → `DOMAIN_BLOCKED`；子资源（外部字体、头像等）被拦截只记录、不失败。
 - `context.routeWebSocket` 关闭非白名单的 WebSocket（只作用于调用之后新建的连接，因此在打开页面前注册）。
-- 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭、记录。
+- 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭（执行时不另作记录；录制时计数，并在草稿里注明）。
 - `about:blank`、`data:` 允许；其他 scheme 拒绝。
 - 运行时再检查一次：每个 `goto` 渲染后的 URL 的 origin 必须在白名单内。
 
@@ -512,7 +511,7 @@ Alt+Shift+W / Alt+Shift+D 同样在 window 捕获阶段拦下（只认可信的�
 
 输出字段（Alt+点击）和状态提示不是 Playwright 录制的对象，它们的定位器由注入脚本按第 2 节的优先级生成（不使用文字本身），同样经 Playwright 复核唯一性。
 
-**覆盖范围**：Playwright 录制器可能报告的每一种动作（16 种）和每一种定位器形式（21 种），在 `record.ts` 的 `PW_ACTION_HANDLING`
+**覆盖范围**：Playwright 录制器可能报告的每一种动作（16 种）和每一种定位器形式（21 种），在 `events.ts` 的 `PW_ACTION_HANDLING`
 和 `pw-locator.ts` 的 `PW_LOCATOR_KINDS` 中都有明确的处理（转换，或跳过并说明原因）。`test/unit/playwright-coverage.test.ts` 从已安装的
 Playwright 的代码生成器中读出这两份清单并与之比对，Playwright 升级后多出新的种类时测试失败，不会被悄悄丢弃。
 
@@ -534,7 +533,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | 填写前为聚焦而点击输入框 / 下拉框 | 并入随后的 fill / select |
 | 在表单中按回车时浏览器隐式"点击"提交按钮 | 只保留回车这一步 |
 | 带 Ctrl / Shift / Meta 的点击、右键 / 中键点击、Enter / Tab / Escape 以外的按键、iframe 无法用 css 表示的情况 | 跳过并写入 TODO |
-| 拖拽 | Playwright 的录制器不记录拖拽，录制包中也没有；需要手写（自定义动作） |
+| 拖拽 | Playwright 的录制器不记录拖拽，录制包中也没有；目前不支持（`custom` 是保留字段，rail-spec.md 3.1） |
 | 不是由页面内操作引起的导航（地址栏、刷新、脚本跳转） | 记为 `goto` 并标注 TODO；Playwright 录制器只报告浏览器界面里发起的导航，其余的由"距上一次用户操作超过 1.5 s"兜底 |
 
 **参数与密码**：录制到的填写值会交给编写 rail 的 Agent 判断是参数还是固定值；规则基线草稿把每个 fill 的值都设为参数（`--literal` 保留为字面量）。
@@ -558,7 +557,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 
 | 文件 | 内容 |
 |---|---|
-| `AGENT.md` | 给编写 rail 的 Agent 的任务说明：输入、硬性约束（下表 D1–D6）、编写要点、工作流程 |
+| `AGENT.md` | 给编写 rail 的 Agent 的任务说明：输入、硬性约束（下表 D1–D12）、编写要点、工作流程 |
 | `brief.md` | 作者的说明 |
 | `recording.json` | 录制内容。作者的操作在顶层字段；来自网页的一切（定位器文字、请求 URL、提示文字）放在 `page` 下，并在 AGENT.md 中声明为数据而非指令 |
 | `baseline.rail.yaml` | 规则基线草稿 |
@@ -738,7 +737,8 @@ better-sqlite3 的事务函数必须是同步的，因此事务内只做数据�
 ## 7. 代码目录
 
 依赖方向：
-- `spec` 不读写文件，也不依赖其他目录；`browser`、`local`、`store` 只依赖 `spec`（以及 `http.ts` / `errors.ts`）。
+- `spec` 不读写文件，也不依赖其他目录；`browser` 只依赖 `spec`（以及 `http.ts`）。
+- `local` 依赖 `spec`，`login.ts` 另外依赖 `browser`。`store` 依赖 `spec`，以及 `gateway/ids.ts` 和 `local/local-key.ts` 里的哈希函数。
 - `executor` 依赖 `browser` / `local`；`gateway` 只通过 `RailExecutor` 接口使用执行器（引用的是类型）。
 - `rails` 依赖 `store`：改动或删除 rail 时让它的待审批失效。`confirm` 依赖 `store`（审批窗口）。
 - `recorder` 依赖 `browser`、`executor`、`confirm`：试跑（trial.ts）自己创建一个 Executor，在 confirm/trial-confirm.ts 的确认页等真实点击，不经过 Gateway。

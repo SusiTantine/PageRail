@@ -150,7 +150,7 @@ params:
 | `commit` | `true` 表示"执行这一步就可能已产生副作用"。**第一个** commit 步骤是副作用边界，用于判定 `side_effect`（见架构文档 4.3）；**最后一个** commit 步骤的 `expect` 负责证明操作成功（R7 / R13） |
 | `added` | `true` 表示这一步是编写 rail 时补充的、录制中没有的步骤，见 3.4 |
 | `timeout` | 覆盖本步骤的超时 |
-| `description` | 写给人看的说明，会出现在审计日志与错误信息中 |
+| `description` | 写给人看的说明，会出现在错误信息中（不进审计日志） |
 
 **没有 `sleep` 步骤**。需要等待时用 `wait_for` 或 `expect`。
 
@@ -302,8 +302,8 @@ Executor 只使用 `playwright` 库自身的 API。`@playwright/test` 的 `expec
 |---|---|
 | `response` | `page.waitForResponse(predicate)`，在动作前挂上 |
 | `url_matches`（动作步骤） | 动作前记录 URL，监听主框架 `framenavigated`，导航后检查新 URL |
-| `url_matches`（`wait_for` / `assert`） | `page.waitForURL(regex)` / 检查当前 URL |
-| `visible` / `hidden` | `locator.waitFor({ state: 'visible' \| 'hidden' })` |
+| `url_matches`（`wait_for` / `assert`） | 轮询当前 URL |
+| `visible` / `hidden` | 轮询 `isVisible()`；`hidden` 也接受元素不存在 |
 | `text_visible` | `page.getByText(s)` 的匹配中存在可见元素 |
 | `text` / `value` / `title` / `attribute` | 轮询取值（`innerText()` / `inputValue()` / `page.title()` / `getAttribute()`），按 `match` 比较 |
 | `checked` / `enabled` / `count` | 轮询 `isChecked()` / `isEnabled()` / `count()` |
@@ -313,7 +313,7 @@ Executor 只使用 `playwright` 库自身的 API。`@playwright/test` 的 `expec
 
 ### 4.6 错误信息
 
-断言失败的错误信息形如：`step 3 (Save draft): expect.text "Post draft updated." not satisfied within 10s`。
+断言失败的错误信息形如：`step 3 (Save draft): expect.text css="#message" contains "Post draft updated." not satisfied in time`。
 引号中的内容来自 rail 本身，**不包含页面文本**。
 
 ## 5. 输出（Output）
@@ -336,7 +336,7 @@ Executor 只使用 `playwright` 库自身的 API。`@playwright/test` 的 `expec
 | `maxLength` | `type: string` 时**必填**（R8） |
 | `enum` / `pattern` / `minimum` / `maximum` | 标准 JSON Schema 校验约束 |
 | `optional` | `true` 时元素不存在返回 `null`；否则缺失即 `OUTPUT_INVALID` |
-| `x-sensitive` | `true` 时审计日志中脱敏 |
+| `x-sensitive` | **目前不起作用**：接受这个字段，但不会隐藏输出。审计日志本来就不记录输出；输出会原样返回给调用方，以明文存进 `state.db`，出现重复调用时还会显示在审批窗口里。不希望留存的内容，不要声明为输出字段 |
 
 > 注意区分：`capture` 是**抽取**用的正则；`pattern` 是 JSON Schema 的**校验**约束。
 
@@ -374,10 +374,10 @@ Executor 只使用 `playwright` 库自身的 API。`@playwright/test` 的 `expec
 ```yaml
 idempotency:
   key: ["{{title}}"]   # 模板列表；默认 = 全部参数（按属性名排序）
-  window: 10m          # 默认 10m，最大 24h
+  window: 10m          # 默认 10m；没有上限检查，过长会让正常的重复操作也需要审批
 ```
 
-- 幂等键 = `sha256(JSON.stringify([rail名, ...渲染值]))`。用列表而不是把多个值拼成一个字符串，避免 `"x"+"yz"` 与 `"xy"+"z"` 撞键。
+- 幂等键 = `JSON.stringify([rail名, ...渲染值])` 的带本机密钥的哈希（HMAC-SHA-256）。用列表而不是把多个值拼成一个字符串，避免 `"x"+"yz"` 与 `"xy"+"z"` 撞键。
 - 渲染值只做 NFC 合成，不做空白合并：`"hello  world"` 与 `"hello world"` 视为不同的键。
 - 以下情况视为**碰撞**，触发 `COLLISION_PENDING`，由用户裁决：
   - 同一键下有调用**正在排队或执行**，不论开始了多久；

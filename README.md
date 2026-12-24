@@ -5,7 +5,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：v0.2.0，在 v0.1.0 的基础上集中修复安全问题**（见[红队测试报告](docs/redteam-report.md)）。端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（域名锁与过滤代理、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
+**状态：v0.2.0，在 v0.1.0 的基础上集中修复安全问题**（见[红队测试报告](docs/redteam-report.md)）。端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（域名锁与过滤代理、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny` / `rail` / `site`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
 
 ---
 
@@ -100,11 +100,11 @@ Agent 第二次用同样的标题调用时，拿到的不是"又建了一篇"，
   "status": "PENDING_APPROVAL",
   "side_effect": "none",
   "data": null,
-  "error": { "code": "COLLISION_PENDING", "message": "10 分钟内已执行过相同操作，需要用户确认。已记录为待审批（审批 K7Q2M9XD），没有执行。先继续处理这一批里的其余操作；全部做完后运行 pagerail review，由用户在弹出的窗口里逐条同意或拒绝，再对用户同意的操作带 _approval_id 重试。" },
+  "error": { "code": "COLLISION_PENDING", "message": "相同操作正在进行、刚刚成功过或上次结果不明，需要用户确认。已记录为待审批（审批 K7Q2M9XD），没有执行。先继续处理这一批里的其余操作；全部做完后运行 pagerail review，由用户在弹出的窗口里逐条同意或拒绝，再对用户同意的操作带 _approval_id 重试。" },
   "approval": {
     "id": "K7Q2M9XD",
     "reasons": ["collision"],
-    "expires_at": "2026-11-29T14:17:11Z",
+    "expires_at": "2026-11-29T18:05:11Z",
     "conflict": { "call_id": "c_01JDXJ9T2B", "at": "2026-11-29T14:02:11Z", "status": "succeeded", "data": { "post_id": 42 } }
   },
   "trust": { "data": "untrusted_page_content" }
@@ -281,6 +281,8 @@ npm run test:wp     # 对 Docker WordPress 的端到端测试（含录制→回�
 
 - [架构设计](docs/architecture.md)
 - [Rail 规格](docs/rail-spec.md)
+- [威胁模型](docs/threat-model.md)
+- [红队测试报告](docs/redteam-report.md)
 
 ## 技术栈
 

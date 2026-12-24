@@ -105,7 +105,7 @@ function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: string, 
 - 参数：哪些值由调用方提供、哪些是固定值，以 brief.md 为准；给每个参数写合理的 \`maxLength\` / \`pattern\` / \`enum\` 和 \`description\`。
 - 幂等键（\`idempotency.key\`）按业务语义选择"什么算重复操作"；\`window\` 视业务而定。
 - 副作用边界：第一个 \`commit: true\` 的步骤之后就可能已经改动了数据，宁早勿晚。
-- 破坏性操作在 commit 之前加 \`assert\` 前置核对（参见规格 10.3 的 \`expected_title\`）。
+- 破坏性操作在 commit 之前加 \`assert\` 前置核对（参见规格 11.3 的 \`expected_title\`）。
 - 期望只写能证明"成功了"的条件；状态提示文字取稳定的片段，不要包含调用方传入的值或计数。
 - 有的页面在输入后会自动保存，保存期间提交会被忽略；如果作者的讲解或录制（输入后的写请求）显示了这种情况，在提交前加 \`wait_for\` 等待自动保存完成的标志。
 - 输出只返回作者要的字段，string 必须有 \`maxLength\`。

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../../src/executor/executor.js';
+import type { AuditEntry, AuditLog } from '../../src/gateway/audit.js';
 import { Gateway, type GatewayOptions, type ProfileResolver, type RailExecutor, callOutcome } from '../../src/gateway/gateway.js';
 import { paths } from '../../src/local/paths.js';
 import { profileResolver } from '../../src/runtime.js';
@@ -31,11 +32,11 @@ const RAILS = new Map(
     mkRail('demo_create', 'write', { idempotency: { key: ['{{title}}'], window: '10m' } }),
     mkRail('demo_short', 'write', { idempotency: { key: ['{{title}}'], window: '1s' } }),
     mkRail('demo_delete', 'destructive'),
-    mkRail('demo_read', 'read'),
     mkRail('demo_delete_keyed', 'destructive', {
       idempotency: { key: ['{{title}}'], window: '10m' },
       params: { type: 'object', required: ['title', 'note'], properties: { title: { type: 'string', maxLength: 50 }, note: { type: 'string', maxLength: 50 } } },
     }),
+    mkRail('demo_read', 'read'),
     mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
     mkRail('demo_upload', 'write', { steps: [{ goto: '/x' }, { upload: { label: 'File' }, files: ['{{title}}'], commit: true }, saveStep] }),
     mkRail('demo_quick', 'read', { timeouts: { step: '1s', call: '1s' } }),
@@ -239,7 +240,6 @@ describe('collisions and approvals', () => {
     expect((await call('demo_delete', { title: 'y' })).approval?.reasons).toEqual(['destructive']);
   });
 
-  it('a denial puts the same operation on cooldown', async () => {
   it('a new approval lists every reason, also those an earlier approval had covered', async () => {
     // two deletes that count as the same operation (same key), approved together, then retried one by one
     const { call, approve } = setup();
@@ -258,6 +258,7 @@ describe('collisions and approvals', () => {
     expect((await call('demo_delete_keyed', { ...b, _approval_id: again.approval?.id })).ok).toBe(true);
   });
 
+  it('a denial puts the same operation on cooldown', async () => {
     const { call, store } = setup();
     const r = await call('demo_delete', { title: 'no' });
     expect(store.deny(r.approval?.id as string, Date.now())).toBe(true);
@@ -411,6 +412,76 @@ describe('leases and crash recovery', () => {
     const r = await call('demo_create', { title: 'lease' });
     expect(r).toMatchObject({ status: 'FAILED', side_effect: 'none' });
     expect(store.getCall(r.call_id)?.state).toBe('failed_none');
+  });
+});
+
+describe('state.db cannot be written', () => {
+  /** Two processes on one state.db, a short lease, and a third connection that can hold the write lock. */
+  function world() {
+    const file = join(mkdtempSync(join(tmpdir(), 'pagerail-busy-')), 'state.db');
+    const audited: AuditEntry[] = [];
+    const audit = { write: (e: AuditEntry) => void audited.push(e) } as unknown as AuditLog;
+    const process_ = (owner: string) => {
+      const store = new Store(openDb(file), owner, { leaseMs: 600 });
+      store.db.pragma('busy_timeout = 20');
+      const exec = new FakeExecutor();
+      const gw = new Gateway(RAILS, store, exec, () => undefined, audit, { pollMs: 10, queueWaitMs: 5_000, heartbeatMs: 50, hashKey: () => KEY });
+      gateways.push(gw);
+      return { store, exec, call: (title: string) => gw.call({ rail: 'demo_create', params: { title }, origin: 'mcp' }) };
+    };
+    const other = openDb(file);
+    return { a: process_('proc-A'), b: process_('proc-B'), audited, lock: () => void other.exec('BEGIN IMMEDIATE'), unlock: () => void other.exec('COMMIT') };
+  }
+  const KEY = Buffer.alloc(32, 7);
+  const commitThen = (then: () => void): Behavior => async (_input, ctl) => {
+    if (!ctl.onCommitting()) throw new Error('lease lost');
+    then();
+    return { ok: true, data: { id: 1 }, committed: true, stepsDone: 2, blockedRequests: [] };
+  };
+
+  it('when the result cannot be recorded, the caller and the audit log still get it, and other calls go on', async () => {
+    const { a, b, audited, lock, unlock } = world();
+    a.exec.behavior = commitThen(lock);
+    const r = await a.call('one');
+    expect(r).toMatchObject({ status: 'SUCCEEDED', side_effect: 'committed', data: { id: 1 } });
+    expect(audited).toEqual([expect.objectContaining({ call_id: r.call_id, status: 'SUCCEEDED', side_effect: 'committed' })]);
+    unlock();
+    // the record is not kept alive: once its lease is over it counts as "may have taken effect"
+    expect((await b.call('two')).status).toBe('SUCCEEDED');
+    expect(b.store.getCall(r.call_id)).toMatchObject({ state: 'failed_unknown', side_effect: 'unknown' });
+    expect(code(await b.call('one'))).toBe('COLLISION_PENDING');
+  });
+
+  it('a short lock is waited out: the result is recorded', async () => {
+    const { a, lock, unlock } = world();
+    a.exec.behavior = commitThen(() => {
+      lock();
+      setTimeout(unlock, 60);
+    });
+    const r = await a.call('one');
+    expect(r.status).toBe('SUCCEEDED');
+    expect(a.store.getCall(r.call_id)?.state).toBe('succeeded');
+  });
+
+  it('a queued call survives a lock while it waits', async () => {
+    const { a, b, lock, unlock } = world();
+    a.exec.delayMs = 150;
+    const first = a.call('one');
+    await sleep(30);
+    const second = b.call('two'); // queued behind the first
+    await sleep(30);
+    lock();
+    setTimeout(unlock, 80);
+    expect((await second).status).toBe('SUCCEEDED');
+    expect((await first).status).toBe('SUCCEEDED');
+  });
+
+  it('a call that is still running keeps its lease', async () => {
+    const { a, b } = world();
+    a.exec.delayMs = 1_500; // longer than the lease
+    const r = await Promise.all([a.call('one'), sleep(50).then(() => b.call('two'))]);
+    expect(r.map((x) => x.status)).toEqual(['SUCCEEDED', 'SUCCEEDED']);
+    expect(a.store.getCall(r[0].call_id)?.state).toBe('succeeded');
   });
 });
 

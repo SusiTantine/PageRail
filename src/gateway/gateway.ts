@@ -68,6 +68,10 @@ export interface GatewayOptions {
 
 const processKey = randomBytes(32);
 
+/** Attempts at recording a result; each waits up to 5 s for state.db by itself (busy_timeout, db.ts). */
+const FINISH_TRIES = 3;
+const FINISH_RETRY_MS = 200;
+
 export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
   queueMax: 5,
   queueWaitMs: 20_000,
@@ -123,6 +127,8 @@ export class Gateway {
   readonly opts: GatewayOptions;
   private timers: NodeJS.Timeout[] = [];
   private key: Buffer | undefined;
+  /** Calls in progress: the ones whose leases the heartbeat renews. */
+  private readonly active = new Set<string>();
 
   constructor(
     private rails: ReadonlyMap<string, CompiledRail>,
@@ -133,7 +139,7 @@ export class Gateway {
     opts: Partial<GatewayOptions> = {},
   ) {
     this.opts = { ...DEFAULT_GATEWAY_OPTIONS, ...opts };
-    const hb = setInterval(() => this.safe(() => this.store.heartbeat(this.opts.now())), this.opts.heartbeatMs);
+    const hb = setInterval(() => this.safe(() => { if (this.active.size) this.store.heartbeat(this.active, this.opts.now()); }), this.opts.heartbeatMs);
     const rc = setInterval(() => this.safe(() => {
       const now = this.opts.now();
       this.store.recoverExpired(now);
@@ -181,13 +187,22 @@ export class Gateway {
     try {
       fn();
     } catch {
-      /* a failed heartbeat / recovery is retried on the next tick */
+      /* a failed heartbeat / recovery is retried on the next tick; a row not updated is recovered once its lease is over */
     }
   }
 
   async call(req: CallRequest): Promise<CallResult> {
-    const t0 = this.opts.now();
     const callId = newCallId();
+    this.active.add(callId);
+    try {
+      return await this.callAs(callId, req);
+    } finally {
+      this.active.delete(callId);
+    }
+  }
+
+  private async callAs(callId: string, req: CallRequest): Promise<CallResult> {
+    const t0 = this.opts.now();
     const rail = this.rails.get(req.rail);
     const { base, fail } = envelope(callId, req.rail);
     if (!rail) return fail('REJECTED', 'INVALID_PARAMS', `unknown rail "${req.rail}"`);
@@ -299,11 +314,26 @@ export class Gateway {
 
     // read the commit flag only now: after a hard timeout the steps may have reached the commit step meanwhile
     const { state, side } = callOutcome(rail, { ok: exec.ok, committed: exec.committed || committedHere() });
-    this.store.finish(callId, state, side, exec.error?.code ?? null, exec.ok ? exec.data : undefined, this.opts.now());
+    await this.recordEnd(() => this.store.finish(callId, state, side, exec.error?.code ?? null, exec.ok ? exec.data : undefined, this.opts.now()));
     const r = base(exec.ok ? 'SUCCEEDED' : 'FAILED', side);
     if (exec.ok) r.data = exec.data ?? {};
     else if (exec.error) r.error = { code: exec.error.code, message: exec.error.detail, ...(exec.error.step ? { step: exec.error.step } : {}) };
     return done(r, approvalId, exec);
+  }
+
+  /**
+   * The steps have run: whatever happens to state.db now, the caller must learn the result. When it cannot be
+   * recorded, the row's lease runs out and it is recovered as after a crash (failed_unknown once committing).
+   */
+  private async recordEnd(write: () => void): Promise<void> {
+    for (let i = 1; ; i++) {
+      try {
+        return write();
+      } catch {
+        if (i === FINISH_TRIES) return;
+        await sleep(FINISH_RETRY_MS);
+      }
+    }
   }
 
   /** Wait for the global executor lock; a queued call that gives up never ran. */
@@ -312,14 +342,16 @@ export class Gateway {
     for (;;) {
       const now = this.opts.now();
       if (signal?.aborted) {
-        this.store.abandon(callId, 'CANCELLED', now);
+        this.safe(() => this.store.abandon(callId, 'CANCELLED', now));
         return 'CANCELLED';
       }
       if (now >= waitUntil) {
-        this.store.abandon(callId, 'TIMEOUT', now);
+        this.safe(() => this.store.abandon(callId, 'TIMEOUT', now));
         return 'TIMEOUT';
       }
-      if (this.store.tryAcquire(callId, now)) return 'acquired';
+      let acquired = false;
+      this.safe(() => (acquired = this.store.tryAcquire(callId, now))); // state.db busy: still queued, try again
+      if (acquired) return 'acquired';
       await sleep(this.opts.pollMs);
     }
   }

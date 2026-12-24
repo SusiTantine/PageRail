@@ -184,7 +184,6 @@ export class Store {
         const reasons: ApprovalReason[] = [...(destructive ? ['destructive' as const] : []), ...(collisions.length ? ['collision' as const] : [])];
         return { kind: 'needs_approval', reasons, conflict: unseen ?? collisions[0] ?? null };
       }
-      if (reasons.length) return { kind: 'needs_approval', reasons, conflict };
 
       const queued = this.db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE state = 'queued'`).get() as { n: number };
       if (queued.n >= a.queueMax) return { kind: 'busy' };
@@ -289,12 +288,17 @@ export class Store {
     return tx.immediate();
   }
 
-  /** Renew the leases of everything this process holds. */
-  heartbeat(now: number): void {
+  /**
+   * Renew the leases of this process's calls that are still in progress. A row left behind by a call that
+   * could not record its end is not among them: its lease runs out and it is recovered like after a crash.
+   */
+  heartbeat(callIds: Iterable<string>, now: number): void {
     const lease = now + this.opts.leaseMs;
     const tx = this.db.transaction(() => {
-      this.db.prepare(`UPDATE calls SET lease_until = ? WHERE owner = ? AND state IN (${inFlightSql})`).run(lease, this.owner);
-      this.db.prepare('UPDATE executor_lock SET lease_until = ? WHERE id = 1 AND owner = ?').run(lease, this.owner);
+      for (const id of callIds) {
+        this.db.prepare(`UPDATE calls SET lease_until = ? WHERE call_id = ? AND owner = ? AND state IN (${inFlightSql})`).run(lease, id, this.owner);
+        this.db.prepare('UPDATE executor_lock SET lease_until = ? WHERE id = 1 AND owner = ? AND call_id = ?').run(lease, this.owner, id);
+      }
     });
     tx.immediate();
   }

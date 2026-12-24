@@ -16,7 +16,9 @@ import type { Page } from 'playwright';
 import { DECISION_SCRIPT, waitForDecision } from './browser-confirm.js';
 import type { ApprovalRow } from '../store/db.js';
 import type { Store } from '../store/store.js';
+import { openValues } from '../local/local-key.js';
 import { launchBrowser } from '../browser/launch.js';
+import { DISPLAY_LEGEND, displayText } from '../display.js';
 
 export interface ReviewOptions {
   channel?: string;
@@ -25,6 +27,8 @@ export interface ReviewOptions {
   lingerMs?: number;
   /** Tests only: the window is always visible otherwise. */
   headless?: boolean;
+  /** Tests only: how the encrypted sensitive values are opened (default: local-key.ts). */
+  open?: (sealed: string | null, approvalId: string) => Record<string, unknown> | null;
   /** Tests only. */
   onPage?: (page: Page) => void;
 }
@@ -62,7 +66,6 @@ const REASON_LABEL: Record<string, string> = {
 const REASON_SHORT: Record<string, string> = { destructive: '破坏性操作', collision: '重复操作' };
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : '-');
-const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 
 const PAGE = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>PageRail 待审批操作</title>
 <style>
@@ -74,9 +77,10 @@ h1{font-size:22px;margin:0 0 8px}
 .item h2{font-size:16px;margin:0 0 6px}
 .reason{display:inline-block;padding:1px 8px;border-radius:4px;background:#fff4e6;border:1px solid #e8590c;font-size:13px;margin-right:6px}
 .reason.destructive{background:#fff5f5;border-color:#c92a2a;font-weight:600}
-table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all}
+table{border-collapse:collapse;width:100%;margin:8px 0}td{border:1px solid #eee;padding:4px 8px;vertical-align:top;word-break:break-all;white-space:pre-wrap}
+td button{font:inherit;padding:0 8px;cursor:pointer}
 td:first-child{width:160px;color:#555;white-space:nowrap}
-ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
+ul{margin:4px 0;padding-left:20px}li{word-break:break-all;white-space:pre-wrap}
 .muted{color:#777;font-size:13px}.notice{color:#c92a2a;font-weight:600;margin:6px 0}
 .choices button{font:inherit;padding:4px 14px;margin-right:8px;cursor:pointer;border-radius:6px;border:1px solid #aaa;background:#fff}
 .choices button.on.approve{background:#2b8a3e;color:#fff;border-color:#2b8a3e}
@@ -89,7 +93,7 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
 </style></head><body>
 <h1>待审批的操作</h1>
 <div class="summary" id="summary"></div>
-<p class="muted">逐条选择“同意”“拒绝”或“暂不处理”，然后点“提交”。同意的操作在 1 小时内有效，Agent 重试时才会真正执行；拒绝的操作 10 分钟内不会再被执行；暂不处理的下次审阅时会再出现。</p>
+<p class="muted">逐条选择“同意”“拒绝”或“暂不处理”，然后点“提交”。同意的操作在 1 小时内有效，Agent 重试时才会真正执行；拒绝的操作 10 分钟内不会再被执行；暂不处理的下次审阅时会再出现。${DISPLAY_LEGEND}</p>
 <div id="items"></div>
 <div class="bar">
   <button type="button" id="all-approve">全部同意</button><button type="button" id="all-deny">全部拒绝</button>
@@ -115,6 +119,22 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
   };
   $('all-approve').addEventListener('click', (e) => setAll(e, 'approve'));
   $('all-deny').addEventListener('click', (e) => setAll(e, 'deny'));
+  // a sensitive value: hidden until the person asks for it, fetched from PageRail only then
+  const value = (cell, id, name, v) => {
+    if (typeof v === 'string') { cell.textContent = v; return; }
+    if (!v.available) { cell.textContent = '此值已隐藏，无法核对（没有保存原值）'; cell.className = 'notice'; return; }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'reveal';
+    b.textContent = '此值已隐藏，点击查看';
+    b.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
+      const text = await window.__pagerailReveal(id, name);
+      if (text === null) { cell.textContent = '此值已隐藏，无法核对（没有保存原值）'; cell.className = 'notice'; }
+      else cell.textContent = text;
+    });
+    cell.appendChild(b);
+  };
   window.__pagerailShow = (d) => {
     $('summary').textContent = d.summary;
     const box = $('items');
@@ -136,7 +156,7 @@ ul{margin:4px 0;padding-left:20px}li{word-break:break-all}
       if (it.notice) div.appendChild(Object.assign(document.createElement('div'), { className: 'notice', textContent: it.notice }));
       const t = document.createElement('table');
       if (!it.params.length) t.insertRow().insertCell().textContent = '（没有参数）';
-      for (const [k, v] of it.params) { const r = t.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
+      for (const [k, v] of it.params) { const r = t.insertRow(); r.insertCell().textContent = k; value(r.insertCell(), it.id, k, v); }
       div.appendChild(t);
       if (it.collision) {
         div.appendChild(Object.assign(document.createElement('div'), { className: 'muted', textContent: '之前的相同操作（实时状态）：' }));
@@ -186,6 +206,13 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
   try {
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
     opts.onPage?.(page);
+    const open = opts.open ?? openValues;
+    /** Original values by approval, while it is pending. Never logged, never part of the result. */
+    const originals = (a: ApprovalRow | undefined) => (a?.status === 'pending' && involved.includes(a.id) ? open(a.sealed, a.id) : null);
+    await page.exposeFunction('__pagerailReveal', (id: string, name: string): string | null => {
+      const v = originals(store.getApproval(id));
+      return v && Object.hasOwn(v, name) ? displayText(v[name]) : null;
+    });
     await page.setContent(PAGE);
     const state = (text: string) =>
       page.evaluate((t) => (globalThis as unknown as { __pagerailState(s: string): void }).__pagerailState(t), text).catch(() => {});
@@ -200,17 +227,22 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
         const reasons = JSON.parse(a.reasons) as string[];
         for (const r of reasons) counts.set(r, (counts.get(r) ?? 0) + 1);
         const conflicts = store.liveConflicts(a, now);
+        const values = originals(a);
+        const hidden = new Set(a.sensitive ? (JSON.parse(a.sensitive) as string[]) : []);
         seen.set(a.id, conflicts.map((c) => c.call_id).sort());
         return {
           id: a.id,
-          rail: a.rail,
+          rail: displayText(a.rail),
           created: when(a.created_at),
           notice: notes.get(a.id) ?? '',
           reasons: reasons.map((r) => [r, REASON_LABEL[r] ?? r]),
-          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [k, shown(v)]),
+          params: Object.entries(JSON.parse(a.params_preview) as Record<string, unknown>).map(([k, v]) => [
+            displayText(k),
+            hidden.has(k) ? { available: !!values && Object.hasOwn(values, k) } : displayText(v),
+          ]),
           collision: reasons.includes('collision'),
           conflicts: conflicts.map((c) =>
-            `${CALL_STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${c.data_json ? `，结果 ${c.data_json}` : ''}（调用 ${c.call_id}）`),
+            `${CALL_STATE_LABEL[c.state] ?? c.state}，${when(c.ended_at ?? c.started_at ?? c.enqueued_at)}${c.data_json ? `，结果 ${displayText(c.data_json)}` : ''}（调用 ${c.call_id}）`),
         };
       });
       const summary = `共 ${rows.length} 项待审批：${[...counts].map(([r, n]) => `${REASON_SHORT[r] ?? r} ${n} 项`).join('，')}`;

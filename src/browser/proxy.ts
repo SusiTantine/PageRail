@@ -1,9 +1,11 @@
 /**
- * Proxy for every browser PageRail starts to reach websites (recording, rail runs and trials, login).
+ * The user's proxy (PAGERAIL_PROXY), for whatever reaches websites. Rail runs, trials and recordings use it
+ * behind the filtering proxy (filter-proxy.ts), which does not follow the system proxy: where websites can only
+ * be reached through a proxy, it has to be given here. The login browser uses it directly, or through a relay
+ * when it needs a password.
  *
- * The browser itself follows the system proxy, but the domain lock fetches navigations from PageRail's own
- * process (browser/domain-lock.ts), which does not: behind a proxy those requests fail unless the proxy is
- * given here, and then both go through it.
+ * The password stays in this module and filter-proxy.ts. Playwright never gets it: it would send it to any site
+ * that answers 401, and write it into traces (docs/redteam-report.md RT-13).
  *
  *   PAGERAIL_PROXY         proxy server, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891
  *                          (http / https / socks5; user:password@ in the address for http / https only)
@@ -11,11 +13,12 @@
  *                          this machine (localhost, 127.0.0.1, ::1) always does
  */
 
-export interface BrowserProxy {
+/** The proxy as anything outside the proxy modules may know it. */
+export interface UserProxy {
   server: string;
   bypass: string;
-  username?: string;
-  password?: string;
+  /** Only upstreamFromEnv() has the user name and password. */
+  needsPassword: boolean;
 }
 
 /**
@@ -32,8 +35,7 @@ export class ProxyConfigError extends Error {
   }
 }
 
-/** The proxy from the environment, or undefined when none is set. Throws ProxyConfigError on a bad value. */
-export function proxyFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserProxy | undefined {
+function parse(env: NodeJS.ProcessEnv): { url: URL; bypass: string } | undefined {
   const raw = env.PAGERAIL_PROXY?.trim();
   if (!raw) return undefined;
   let u: URL;
@@ -52,17 +54,40 @@ export function proxyFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserProxy
     throw new ProxyConfigError('浏览器不支持带用户名密码的 socks5 代理：请改用 http 代理，或去掉用户名密码');
   }
   const extra = (env.PAGERAIL_PROXY_BYPASS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  const proxy: BrowserProxy = {
-    server: `${u.protocol}//${u.host}`,
-    bypass: [...new Set([...LOCAL_BYPASS, ...extra])].join(','),
-  };
-  if (u.username) proxy.username = decodeURIComponent(u.username);
-  if (u.password) proxy.password = decodeURIComponent(u.password);
-  return proxy;
+  return { url: u, bypass: [...new Set([...LOCAL_BYPASS, ...extra])].join(',') };
 }
 
-/** Launch options to spread into chromium.launch(). */
-export function proxyLaunchOptions(env: NodeJS.ProcessEnv = process.env): { proxy?: BrowserProxy } {
-  const proxy = proxyFromEnv(env);
-  return proxy ? { proxy } : {};
+/** The proxy from the environment, or undefined when none is set. Throws ProxyConfigError on a bad value. */
+export function proxyFromEnv(env: NodeJS.ProcessEnv = process.env): UserProxy | undefined {
+  const p = parse(env);
+  if (!p) return undefined;
+  return { server: `${p.url.protocol}//${p.url.host}`, bypass: p.bypass, needsPassword: !!(p.url.username || p.url.password) };
+}
+
+/** The user's proxy as PageRail's own local proxies use it (filter-proxy.ts only). */
+export interface Upstream {
+  /** With credentials; never logged. */
+  url: string;
+  /** Whether this host is reached directly. */
+  bypasses(hostname: string, port: number): boolean;
+}
+
+export function upstreamFromEnv(env: NodeJS.ProcessEnv = process.env): Upstream | undefined {
+  const p = parse(env);
+  if (!p) return undefined;
+  const rules = p.bypass.split(',').map((r) => r.toLowerCase());
+  return {
+    url: p.url.href.replace(/^socks5:/, 'socks5h:'), // names are resolved by the proxy
+    // "host", ".suffix" or "*.suffix", each optionally with ":port"
+    bypasses: (hostname, port) => {
+      const h = hostname.toLowerCase();
+      return rules.some((r) => {
+        if (r === h) return true;
+        const m = /^(.+?)(?::(\d+))?$/.exec(r);
+        const host = (m?.[1] ?? '').replace(/^\*\./, '.');
+        if (m?.[2] && Number(m[2]) !== port) return false;
+        return host.startsWith('.') ? h.endsWith(host) || h === host.slice(1) : h === host;
+      });
+    },
+  };
 }

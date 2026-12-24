@@ -3,6 +3,7 @@
  * params → rate limit → denial cooldown → approval pre-check → enqueue transaction → FIFO executor lock
  * → Executor (with CAS before the first commit step) → final CAS → audit.
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { ApprovalReason, ErrorCode } from '../errors.js';
 import type { ExecControl, ExecInput, ExecResult, ExecSession } from '../executor/executor.js';
@@ -13,7 +14,7 @@ import { idempotencyValues } from '../spec/idempotency.js';
 import type { ApprovalRow, CallRow, CallState } from '../store/db.js';
 import type { Store } from '../store/store.js';
 import { type AuditLog, redact } from './audit.js';
-import { canonicalJson, newApprovalId, newCallId, sha256 } from './ids.js';
+import { canonicalJson, newApprovalId, keyedHash, newCallId } from './ids.js';
 import { parseCallParams } from './params.js';
 import { type BatchRequest, runBatch } from './batch.js';
 import type { BatchResult, CallResult, CallStatus, SideEffect } from './result.js';
@@ -56,7 +57,16 @@ export interface GatewayOptions {
   /** Extra time allowed past the execution deadline before the Gateway gives up waiting. */
   execGraceMs: number;
   now: () => number;
+  /**
+   * Key of the parameter hashes, by the id state.db knows (local/local-key.ts, set in runtime.ts). Default: a
+   * random key of this process, so a forgotten option never leads to hashes that can be reversed.
+   */
+  hashKey: (known: string | null) => Buffer | null;
+  /** Encrypts the sensitive parameters of a pending approval (local/local-key.ts). Default: they are not kept. */
+  seal: (values: Record<string, unknown>, approvalId: string) => string | null;
 }
+
+const processKey = randomBytes(32);
 
 export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
   queueMax: 5,
@@ -68,6 +78,8 @@ export const DEFAULT_GATEWAY_OPTIONS: GatewayOptions = {
   globalRate: { max: 30, perMs: 60_000 },
   execGraceMs: 10_000,
   now: () => Date.now(),
+  hashKey: () => processKey,
+  seal: () => null,
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -110,6 +122,7 @@ export function callOutcome(rail: CompiledRail, exec: Pick<ExecResult, 'ok' | 'c
 export class Gateway {
   readonly opts: GatewayOptions;
   private timers: NodeJS.Timeout[] = [];
+  private key: Buffer | undefined;
 
   constructor(
     private rails: ReadonlyMap<string, CompiledRail>,
@@ -186,7 +199,15 @@ export class Gateway {
       return this.finishAudit(req, rail, null, null, fail('REJECTED', parsed.code, parsed.message), t0);
     }
     const { params, approvalId } = parsed;
-    const paramsHash = sha256(canonicalJson(params));
+    let why = `本机密钥与 state.db 记录的不一致，无法识别重复操作和已有审批。请恢复原来的系统凭据或 PAGERAIL_STATE_KEY；确认不再需要这些记录时，可以移走 state.db 重新开始`;
+    let usable = false;
+    try {
+      usable = this.hashKey() !== undefined;
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    if (!usable) return this.finishAudit(req, rail, params, null, fail('REJECTED', 'CONFIG_INVALID', `${why}。没有执行，请告知用户`), t0);
+    const paramsHash = this.hash(canonicalJson(params));
     const done = (r: CallResult, approval: string | null = approvalId, exec?: ExecResult) =>
       this.finishAudit(req, rail, params, paramsHash, r, t0, approval, exec);
 
@@ -204,10 +225,10 @@ export class Gateway {
     }
 
     // ---- approval pre-check (read-only) ----
-    if (approvalId && !this.store.approvalValid(approvalId, rail.doc.name, paramsHash, t0)) {
+    if (approvalId && !this.store.approvalValid(approvalId, rail.doc.name, rail.contentHash, paramsHash, t0)) {
       // retried before the user decided: still waiting (and show the window again if it was closed)
       const a = this.store.getApproval(approvalId);
-      if (a && a.status === 'pending' && a.rail === rail.doc.name && a.params_hash === paramsHash && a.expires_at > t0) {
+      if (a && a.status === 'pending' && a.rail === rail.doc.name && a.rail_hash === rail.contentHash && a.params_hash === paramsHash && a.expires_at > t0) {
         const reasons = JSON.parse(a.reasons) as ApprovalReason[];
         return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), a, reasons, null, true), a.id);
       }
@@ -240,6 +261,7 @@ export class Gateway {
       keyHash,
       windowMs: rail.idempotency?.windowMs ?? 0,
       paramsHash,
+      railHash: rail.contentHash,
       origin: req.origin,
       approvalId,
       queueMax: this.opts.queueMax,
@@ -248,15 +270,18 @@ export class Gateway {
     if (enq.kind === 'approval_invalid') return done(fail('REJECTED', 'APPROVAL_INVALID', APPROVAL_INVALID_TEXT));
     if (enq.kind === 'busy') return done(fail('REJECTED', 'BUSY', '排队数已满，请稍后重试'));
     if (enq.kind === 'needs_approval') {
+      const hidden = Object.entries(params).filter(([k]) => rail.sensitiveParams.includes(k));
       const approval = this.store.createOrReusePending({
         newId: newApprovalId,
         rail: rail.doc.name,
+        railHash: rail.contentHash,
         paramsHash,
         keyHash,
         windowMs: rail.idempotency?.windowMs ?? null,
         paramsPreview: JSON.stringify(redact(params, rail.sensitiveParams)),
         reasons: enq.reasons,
         conflictCallId: enq.conflict?.call_id ?? null,
+        ...(hidden.length ? { sensitive: hidden.map(([k]) => k), seal: (id: string) => this.opts.seal(Object.fromEntries(hidden), id) } : {}),
         now: this.opts.now(),
       });
       return done(this.pendingResult(base('PENDING_APPROVAL', 'none'), approval, enq.reasons, enq.conflict), approval.id);
@@ -340,10 +365,20 @@ export class Gateway {
 
   // ------------------------------------------------------------------ helpers
 
+  private hashKey(): Buffer | undefined {
+    return (this.key ??= this.store.useHashKey(this.opts.hashKey));
+  }
+
+  private hash(s: string): string {
+    const key = this.hashKey();
+    if (!key) throw new Error('no hash key');
+    return keyedHash(key, s);
+  }
+
   /** Idempotency key (architecture.md 4.2(3)); null for read rails. */
   keyHash(rail: CompiledRail, params: Record<string, unknown>): string | null {
     const values = idempotencyValues(rail, params);
-    return values ? sha256(JSON.stringify([rail.doc.name, ...values])) : null;
+    return values ? this.hash(JSON.stringify([rail.doc.name, ...values])) : null;
   }
 
   /** Seconds to wait, or null if not limited. */

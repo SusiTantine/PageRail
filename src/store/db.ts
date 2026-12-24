@@ -52,6 +52,12 @@ export interface ApprovalRow {
   decided_at: number | null;
   expires_at: number;
   used_by: string | null;
+  /** CompiledRail.contentHash the approval was asked for. */
+  rail_hash: string | null;
+  /** Sensitive parameters, encrypted (local-key.ts); only while pending. */
+  sealed: string | null;
+  /** JSON string[]: the parameters `params_preview` hides. */
+  sensitive: string | null;
 }
 
 const SCHEMA = `
@@ -97,9 +103,17 @@ CREATE TABLE IF NOT EXISTS approvals (
   created_at       INTEGER NOT NULL,
   decided_at       INTEGER,
   expires_at       INTEGER NOT NULL,
-  used_by          TEXT
+  used_by          TEXT,
+  rail_hash        TEXT,
+  sealed           TEXT,
+  sensitive        TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_by_params ON approvals (rail, params_hash, status);
+
+CREATE TABLE IF NOT EXISTS meta (
+  name  TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS rate_events (
   rail TEXT NOT NULL,
@@ -115,8 +129,23 @@ export function openDb(file: string): Database.Database {
   db.pragma('journal_mode = WAL');
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
+  db.pragma('secure_delete = ON'); // what is replaced or removed is overwritten, not left in free pages
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+/** Bring a state.db written by an older version up to date. */
+function migrate(db: Database.Database): void {
+  db.transaction(() => {
+    const has = (c: string) => (db.pragma('table_info(approvals)') as Array<{ name: string }>).some((x) => x.name === c);
+    if (!has('rail_hash')) {
+      db.exec('ALTER TABLE approvals ADD COLUMN rail_hash TEXT');
+      // open approvals do not say which content they were asked for: they have to be asked for again
+      db.exec(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved')`);
+    }
+    for (const c of ['sealed', 'sensitive']) if (!has(c)) db.exec(`ALTER TABLE approvals ADD COLUMN ${c} TEXT`);
+  }).immediate();
 }
 
 export type Db = Database.Database;

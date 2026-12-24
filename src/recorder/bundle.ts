@@ -121,6 +121,7 @@ function agentInstructions(meta: DraftMeta, railFile: string, checkCmd: string, 
    - 不能是 \`commit\` 步骤，不能声明 \`dialog\`：**严禁用补充步骤做任何会改动、删除数据的操作**，这类操作只能来自录制；
    - 一个 rail 最多补 3 步，缺得更多就请作者重新录制。
 4. 执行时，补充步骤期间页面发出的写请求（GET / HEAD / OPTIONS 以外的请求）会在发出前被拦下，调用以 \`WRITE_BLOCKED\` 失败。
+   这项拦截不覆盖 WebSocket 和 SharedWorker：没有报 \`WRITE_BLOCKED\` 不代表没有写入，不要用它来试探一个操作会不会改数据。
 5. 含补充步骤的 rail，启用前必须在**当前版本**上试跑成功过；没有试跑、试跑失败或试跑后又改过，\`draft accept\` 会返回 \`trial_required\`。
 
 ## 试跑数据（\`trial.json\`）

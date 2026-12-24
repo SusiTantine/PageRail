@@ -1,11 +1,12 @@
 /** Wires compiled rails, the store, the executor and the gateway for one process. */
-import { createHash, randomBytes } from 'node:crypto';
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { type FSWatcher, existsSync, mkdirSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { authOf } from './local/auth-state.js';
 import { Executor } from './executor/executor.js';
 import { AuditLog } from './gateway/audit.js';
 import { Gateway, type GatewayOptions, type ProfileResolver } from './gateway/gateway.js';
+import { hashKey, sealValues } from './local/local-key.js';
 import { paths } from './local/paths.js';
 import { type AuthProfile, loadAllProfiles, loadProfile } from './local/profiles.js';
 import { proxyFromEnv } from './browser/proxy.js';
@@ -58,7 +59,9 @@ export interface Runtime {
 const processOwnerId = () => `${hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
 
 export function openStore(owner = processOwnerId()): Store {
-  return new Store(openDb(paths.stateDb()), owner);
+  const store = new Store(openDb(paths.stateDb()), owner);
+  store.recoverExpired(Date.now()); // also removes the encrypted values of approvals that expired meanwhile
+  return store;
 }
 
 /** Open the store for one command and close it afterwards, also when `fn` throws or its promise rejects. */
@@ -77,20 +80,10 @@ export function withStore<T>(fn: (store: Store) => T): T {
 }
 
 /**
- * Content hash of each rail's file and its site entry, by rail name: what decides whether a rail changed
- * (a site moving to another address changes where the rail operates).
+ * Content hash of each rail, by name: what decides whether a rail changed. It is taken from the compiled rail,
+ * not by reading the file again, which could already hold something else.
  */
-function railHashes(rails: readonly CompiledRail[]): Map<string, string> {
-  return new Map(rails.map((r) => {
-    let source = '';
-    try {
-      source = r.file ? readFileSync(r.file, 'utf8') : '';
-    } catch {
-      /* removed meanwhile: hash of nothing, a later reload sees it gone */
-    }
-    return [r.doc.name, createHash('sha256').update(source).update(JSON.stringify(r.site ?? null)).digest('hex')];
-  }));
-}
+const railHashes = (rails: readonly CompiledRail[]) => new Map(rails.map((r) => [r.doc.name, r.contentHash]));
 
 /**
  * The profile of a call. One not loaded yet (created by `pagerail login` while the server runs) is read from
@@ -134,7 +127,7 @@ export function createRuntime(opts: RuntimeOptions): Runtime {
     profileResolver(() => profiles),
     new AuditLog(paths.auditDir()),
     // approvals are reviewed in batches with `pagerail review` (approval-window.ts)
-    { ...opts.gateway },
+    { hashKey: (known) => hashKey(known), seal: (values, id) => sealValues(values, id), ...opts.gateway },
   );
 
   const rt: Runtime = {

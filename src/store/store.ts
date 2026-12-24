@@ -6,6 +6,8 @@ import type { ApprovalReason } from '../errors.js';
 import type { ApprovalRow, CallRow, CallState, Db } from './db.js';
 import { IN_FLIGHT } from './db.js';
 import type { Risk } from '../spec/types.js';
+import { KEYED, rekey } from '../gateway/ids.js';
+import { keyId } from '../local/local-key.js';
 
 export interface StoreOptions {
   /** Lease validity; holders renew well before it expires. */
@@ -28,6 +30,8 @@ export interface EnqueueArgs {
   keyHash: string | null;
   windowMs: number;
   paramsHash: string;
+  /** CompiledRail.contentHash: an approval given for other content is not accepted. */
+  railHash: string;
   origin: string;
   approvalId: string | null;
   queueMax: number;
@@ -54,6 +58,38 @@ export class Store {
     this.opts = { ...DEFAULT_STORE_OPTIONS, ...opts };
   }
 
+  /**
+   * The key this state.db's parameter hashes were made with, chosen by `find` from its id (null: none yet).
+   * Bare hashes left by an older version are converted, so earlier calls still count as duplicates.
+   * Undefined when the key is not available: nothing recorded could be recognized any more.
+   */
+  useHashKey(find: (known: string | null) => Buffer | null): Buffer | undefined {
+    let converted = 0;
+    const key = this.db.transaction((): Buffer | undefined => {
+      const row = this.db.prepare(`SELECT value FROM meta WHERE name = 'hash_key_id'`).get() as { value: string } | undefined;
+      const k = find(row?.value ?? null);
+      if (!k || (row && row.value !== keyId(k))) return undefined;
+      if (!row) this.db.prepare(`INSERT INTO meta (name, value) VALUES ('hash_key_id', ?)`).run(keyId(k));
+      for (const table of ['calls', 'approvals']) for (const column of ['params_hash', 'key_hash']) {
+        const bare = this.db.prepare(`SELECT DISTINCT ${column} AS h FROM ${table} WHERE ${column} IS NOT NULL AND substr(${column}, 1, ${KEYED.length}) <> '${KEYED}'`).all() as Array<{ h: string }>;
+        const update = this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`);
+        for (const { h } of bare) converted += update.run(rekey(k, h), h).changes;
+      }
+      return k;
+    }).immediate();
+    if (converted) this.flushLog();
+    return key;
+  }
+
+  /** Empty the write-ahead log, which still holds the previous content of changed rows. Best effort. */
+  private flushLog(): void {
+    try {
+      this.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      /* another process is reading: a later checkpoint does it */
+    }
+  }
+
   // ------------------------------------------------------------------ calls
 
   getCall(callId: string): CallRow | undefined {
@@ -65,8 +101,20 @@ export class Store {
    * queued → abandoned, running → failed_none (approval restored); committing → failed_unknown.
    */
   recoverExpired(now: number): number {
-    const tx = this.db.transaction(() => this.recoverExpiredInTx(now));
-    return tx.immediate();
+    const tx = this.db.transaction(() => {
+      const sealed = this.expireApprovalsInTx(now);
+      return { n: this.recoverExpiredInTx(now), sealed };
+    });
+    const r = tx.immediate();
+    if (r.sealed) this.flushLog();
+    return r.n;
+  }
+
+  /** Approvals past their time; their encrypted values go with them. Returns how many had such values. */
+  private expireApprovalsInTx(now: number): number {
+    const sealed = this.db.prepare(`SELECT COUNT(*) AS n FROM approvals WHERE status IN ('pending','approved') AND expires_at <= ? AND sealed IS NOT NULL`).get(now) as { n: number };
+    this.db.prepare(`UPDATE approvals SET status = 'expired', sealed = NULL WHERE status IN ('pending','approved') AND expires_at <= ?`).run(now);
+    return sealed.n;
   }
 
   private recoverExpiredInTx(now: number): number {
@@ -123,7 +171,7 @@ export class Store {
       let approval: ApprovalRow | undefined;
       if (a.approvalId) {
         approval = this.getApproval(a.approvalId);
-        if (!this.approvalUsable(approval, a.rail, a.paramsHash, a.now)) return { kind: 'approval_invalid' };
+        if (!this.approvalUsable(approval, a.rail, a.railHash, a.paramsHash, a.now)) return { kind: 'approval_invalid' };
       }
       const waivedReasons = new Set<string>(approval ? (JSON.parse(approval.reasons) as string[]) : []);
       const waivedCalls = new Set<string>(approval ? (JSON.parse(approval.waived_call_ids) as string[]) : []);
@@ -259,46 +307,53 @@ export class Store {
     return this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as ApprovalRow | undefined;
   }
 
-  private approvalUsable(a: ApprovalRow | undefined, rail: string, paramsHash: string, now: number): a is ApprovalRow {
-    return !!a && a.status === 'approved' && a.rail === rail && a.params_hash === paramsHash && a.expires_at > now;
+  private approvalUsable(a: ApprovalRow | undefined, rail: string, railHash: string, paramsHash: string, now: number): a is ApprovalRow {
+    return !!a && a.status === 'approved' && a.rail === rail && a.rail_hash === railHash && a.params_hash === paramsHash && a.expires_at > now;
   }
 
   /** Read-only pre-check before the enqueue transaction. */
-  approvalValid(id: string, rail: string, paramsHash: string, now: number): boolean {
-    return this.approvalUsable(this.getApproval(id), rail, paramsHash, now);
+  approvalValid(id: string, rail: string, railHash: string, paramsHash: string, now: number): boolean {
+    return this.approvalUsable(this.getApproval(id), rail, railHash, paramsHash, now);
   }
 
   /** Create a pending approval, or refresh an existing one for the same rail + params (architecture.md 4.2(4)). */
   createOrReusePending(args: {
     newId: () => string;
     rail: string;
+    railHash?: string;
     paramsHash: string;
     keyHash: string | null;
     windowMs: number | null;
     paramsPreview: string;
     reasons: ApprovalReason[];
     conflictCallId: string | null;
+    /** Encrypts the sensitive parameters for this approval (local-key.ts); null when that is not possible. */
+    seal?: (approvalId: string) => string | null;
+    /** Names of the parameters hidden in `paramsPreview`. */
+    sensitive?: string[];
     now: number;
   }): ApprovalRow {
     const tx = this.db.transaction((): ApprovalRow => {
-      this.db.prepare(`UPDATE approvals SET status = 'expired' WHERE status IN ('pending','approved') AND expires_at <= ?`).run(args.now);
+      this.expireApprovalsInTx(args.now);
+      // asked for before the rail changed: the person must not decide on it any more
+      this.db.prepare(`UPDATE approvals SET status = 'expired', sealed = NULL WHERE rail = ? AND status IN ('pending','approved') AND rail_hash IS NOT ?`).run(args.rail, args.railHash ?? null);
       const existing = this.db
         .prepare(`SELECT * FROM approvals WHERE rail = ? AND params_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1`)
         .get(args.rail, args.paramsHash) as ApprovalRow | undefined;
       if (existing) {
         this.db
-          .prepare('UPDATE approvals SET reasons = ?, conflict_call_id = ?, key_hash = ?, window_ms = ?, params_preview = ? WHERE id = ?')
-          .run(JSON.stringify(args.reasons), args.conflictCallId, args.keyHash, args.windowMs, args.paramsPreview, existing.id);
+          .prepare('UPDATE approvals SET reasons = ?, conflict_call_id = ?, key_hash = ?, window_ms = ?, params_preview = ?, sealed = COALESCE(sealed, ?) WHERE id = ?')
+          .run(JSON.stringify(args.reasons), args.conflictCallId, args.keyHash, args.windowMs, args.paramsPreview, args.seal?.(existing.id) ?? null, existing.id);
         return this.getApproval(existing.id) as ApprovalRow;
       }
       const id = args.newId();
       this.db
         .prepare(
-          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          `INSERT INTO approvals (id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, status, created_at, expires_at, rail_hash, sealed, sensitive)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(id, args.rail, args.paramsHash, args.keyHash, args.windowMs, args.paramsPreview, JSON.stringify(args.reasons),
-          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs);
+          args.conflictCallId, args.now, args.now + this.opts.pendingTtlMs, args.railHash ?? null, args.seal?.(id) ?? null, JSON.stringify(args.sensitive ?? []));
       return this.getApproval(id) as ApprovalRow;
     });
     return tx.immediate();
@@ -327,10 +382,11 @@ export class Store {
   approve(id: string, waivedCallIds: string[], now: number): boolean {
     const r = this.db
       .prepare(
-        `UPDATE approvals SET status = 'approved', decided_at = ?, expires_at = ?, waived_call_ids = ?
+        `UPDATE approvals SET status = 'approved', decided_at = ?, expires_at = ?, waived_call_ids = ?, sealed = NULL
           WHERE id = ? AND status = 'pending' AND expires_at > ?`,
       )
       .run(now, now + this.opts.approvedTtlMs, JSON.stringify(waivedCallIds), id, now);
+    if (r.changes) this.flushLog();
     return r.changes === 1;
   }
 
@@ -339,15 +395,18 @@ export class Store {
    * would run, so they expire. Returns how many.
    */
   expireApprovalsForRail(rail: string, now: number): number {
-    return this.db
-      .prepare(`UPDATE approvals SET status = 'expired', decided_at = COALESCE(decided_at, ?) WHERE rail = ? AND status IN ('pending','approved')`)
+    const n = this.db
+      .prepare(`UPDATE approvals SET status = 'expired', sealed = NULL, decided_at = COALESCE(decided_at, ?) WHERE rail = ? AND status IN ('pending','approved')`)
       .run(now, rail).changes;
+    if (n) this.flushLog();
+    return n;
   }
 
   deny(id: string, now: number): boolean {
     const r = this.db
-      .prepare(`UPDATE approvals SET status = 'denied', decided_at = ? WHERE id = ? AND status = 'pending'`)
+      .prepare(`UPDATE approvals SET status = 'denied', sealed = NULL, decided_at = ? WHERE id = ? AND status = 'pending'`)
       .run(now, id);
+    if (r.changes) this.flushLog();
     return r.changes === 1;
   }
 

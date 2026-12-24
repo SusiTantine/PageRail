@@ -5,7 +5,7 @@
 > 把网页操作铺成轨道。AI Agent 只能沿着你事先定义好的路线操作网站：
 > 参数越界、页面变了、域名不对、重复调用——一律停车，绝不猜。
 
-**状态：第一版（v0.1.0）已完成。** 端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（三层域名锁、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
+**状态：v0.2.0，在 v0.1.0 的基础上集中修复安全问题**（见[红队测试报告](docs/redteam-report.md)）。端到端测试目前只在本地 WordPress 演示站上进行，用于其他网站前请先自行验证。已实现：rail 规格编译与静态检查、Executor（域名锁与过滤代理、严格定位、后置断言、结构化提取）、Gateway（跨进程串行队列、幂等碰撞、人工审批、限流、租约与崩溃恢复、审计）、MCP stdio 服务、录制器（录制操作 + 讲解业务 → 由你的 Agent 编写 rail → 接地检查 → 审阅启用），以及 CLI `check` / `run` / `mcp` / `login` / `record` / `draft check` / `draft try` / `draft accept` / `review` / `pending` / `deny`。注入对比实验见 [experiments/injection](experiments/injection/README.md)：同一组恶意页面下，PageRail 挡住 9 / 11，workflow-use 挡住 0 / 9（PageRail 挡不住的是写在声明输出字段里的文字，会标为不可信内容返回）。
 
 ---
 
@@ -26,7 +26,7 @@
 | 多处校验在不确定时默认"假定成功" | 每个关键步骤带后置断言，不满足即停止（fail-stop） |
 | 元素匹配在特定输入下会退化为宽松子串匹配 | Playwright 严格定位：0 个或多于 1 个匹配都直接失败 |
 | 同一工具每个进程只能成功调用一次；并发调用会挂死 | 每次调用新建 BrowserContext；跨进程全局串行队列 + 超时 |
-| MCP SSE 监听 `0.0.0.0` 且无鉴权 | 默认 stdio 传输，不开网络端口 |
+| MCP SSE 监听 `0.0.0.0` 且无鉴权 | 默认 stdio 传输，MCP 服务不开网络端口 |
 | 工作流最后一步强制调用 LLM 提取 | 执行路径零 LLM 调用 |
 
 ## 核心保证
@@ -35,11 +35,13 @@ PageRail 对 Agent 承诺以下行为，每一条都配有自动化测试（各�
 
 - **G1 只走轨道**：Agent 只能调用已注册的 rail，只能填 rail 声明的参数，参数必须通过 JSON Schema 校验。
 - **G2 宁停不猜**：元素找不到、找到多个、断言不满足、登录态过期，立即停止并返回明确的错误码，不重试、不"智能修复"。
-- **G3 域名锁**：浏览器只能访问 rail 声明的 origin，其他请求在网络层被拦截；经服务器重定向绕过拦截的请求会被检测到，调用立即停止。
+- **G3 域名锁**：执行、试跑和录制时，浏览器只能连接 rail 声明的 origin。其他请求在发出前被拦截，包括重定向、WebSocket、WebRTC 和 WebTransport；页面本身要离开这些 origin 时，调用以 `DOMAIN_BLOCKED` 停止。
+  `pagerail login` 不受此限制。测过哪些途径、还有哪些没有结论，见[威胁模型](docs/threat-model.md)第 5、9 节。
 - **G4 凭证隔离**：登录态由人手动登录后保存在本地，不会出现在任何 MCP 返回值和日志中。保存时只留该站点的 cookie，用系统凭据存储（Windows 凭据管理器、macOS 钥匙串等）里的密钥加密，文件只有当前用户可读。
   如果 Agent 拥有本机 shell，它和你是同一个系统用户，加密只能提高门槛；还需要在 Agent 端禁止它读取 `~/.pagerail` 目录（见[威胁模型](docs/threat-model.md)）。
 - **G5 输出收窄**：返回给 Agent 的只有声明过的、类型确定、长度有限的字段，并标注为"来自页面、不可信"。
-- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截、记下来，一批做完后由用户在审批窗口里逐条决定是否放行；Agent 无法自行批准。
+- **G6 重复与危险操作需人批准**：相同操作正在进行、刚刚成功过、或上次结果不明时（碰撞），以及破坏性操作，都先拦截、记下来，一批做完后由用户在审批窗口里逐条决定是否放行；Agent 不能通过 MCP 或 PageRail 的命令自行批准。审批只对当时的参数和 rail 内容有效；敏感参数默认隐藏，点击可核对原值。
+  重复检测按参数的精确取值识别，只防误操作：换个写法就是另一个操作，非破坏性的操作会直接执行。每次都必须由人决定的操作，请把风险标为 `destructive`。
 - **G7 结果可追责**：每次调用写入审计日志；失败时告诉 Agent 副作用是否可能已发生（`side_effect: none | unknown | committed`）。
 
 ## 怎么工作
@@ -136,6 +138,8 @@ npm link                               # 让 pagerail 命令在任何目录都�
 npx playwright install chromium        # 若本机已有对应版本的 Playwright 浏览器缓存可跳过
 ```
 
+在没有安装 Visual Studio 编译工具的 Windows 上，如果 `npm install` 因 `better-sqlite3` 报 `node-gyp` 错误，改用 `npm install --ignore-scripts`：它自带编译好的文件，不需要编译。
+
 不想全局安装时，在仓库目录里用 `npm run pagerail -- <命令>` 代替 `pagerail <命令>`。
 
 在自己的网站上使用：用 `pagerail site put` 登记网站，`pagerail login <profile> --origin <网站地址> --login-url-pattern <登录页 URL 正则>` 登录，
@@ -184,6 +188,8 @@ pagerail draft accept wp_my_draft
   - 录制时的视口、域名锁、新窗口处理与执行时相同；页面弹出的对话框不被干涉，由你自己选择，你的选择会写成 rail 中的 `dialog` 声明（执行时只按声明回答，没声明的对话框会让调用停下）；
   - PageRail 另外采集每一步的网络请求、导航和状态提示，作为 commit 和强证据的依据；
   - 密码不录制。
+- **补充步骤**：录制漏掉的少量步骤，Agent 征得你同意后可以补上。执行到这些步骤时，PageRail 会拦截 HTTP 写请求（`WRITE_BLOCKED`），但**不覆盖 WebSocket 和 SharedWorker**，
+  所以不能保证它们一定不写数据；启用时请看清窗口里标为"补充"的步骤。
 - **录制包**（`drafts/<name>/`，已加入 .gitignore）包括：给 Agent 的说明 `AGENT.md`、你的讲解、结构化录制（来自网页的内容单独标注为不可信数据）、一份按规则推断的基线草稿，以及规格副本。
 - **`draft check`** 除静态检查外还做接地检查：Agent 写的 rail 只能做录制中真实发生过的操作、使用录到的定位器、访问录制时指定的站点；发过写请求的步骤必须标 commit；参数约束要能接受录制时的真实取值。校验依据是保存在 `~/.pagerail/drafts/` 的录制原件。
 - **`draft try`** 用新的数据试跑：录制时操作已经执行过一次，所以不会照搬录制的值。数据来自命令行 `-p`、Agent 从你讲解中的业务数据里挑出的一条（`trial.json`），或者逐项问你；如果和录制时的数据重复，会先警告（由 Agent 运行时直接拒绝）。Agent 可以发起试跑，但要先在对话里征得你同意；试跑总在你看得见的浏览器窗口里进行，窗口先显示要执行的内容，你点击“开始试跑”后才执行，结束后最终页面停留几秒，窗口自动关闭，结果报告给你或 Agent。
@@ -214,6 +220,9 @@ pagerail draft accept wp_my_draft
 
 执行 rail 时默认会打开浏览器窗口，你能看着每次调用的操作过程；想让它在后台运行，在 `args` 末尾加上 `"--headless"`。
 
+**日常运行建议使用系统里的 Microsoft Edge**：在 `args` 末尾加上 `"--channel", "msedge"`。PageRail 自带的 Chromium 版本随 Playwright 锁定，得不到安全更新，而 Edge 由系统更新。
+所有会打开浏览器的命令都支持 `--channel msedge`：`run`、`mcp`、`login`、`record`、`draft try`、`draft accept`、`rail put`、`review`。每个命令要单独加；登录态与浏览器无关，换浏览器不用重新登录。
+
 还没运行过 `pagerail login` 也可以先配好 MCP：服务照常启动、列出全部 tool，只在启动日志里提示哪些 profile 还没有。调用需要登录的 rail 时，Agent 会收到"尚未登录"和要运行的 `pagerail login` 命令；登录完成后直接重试即可，不用重启服务。
 
 需要通过代理访问网站时，在同一段配置里加上 `env`（录制、试跑、登录也用同样的环境变量）：
@@ -222,10 +231,12 @@ pagerail draft accept wp_my_draft
 "env": { "PAGERAIL_PROXY": "http://127.0.0.1:7890" }
 ```
 
-- `PAGERAIL_PROXY`：代理地址，支持 `http://`、`https://`、`socks5://`；需要认证时写成 `http://用户名:密码@主机:端口`（socks5 不支持带用户名密码）。
-- `PAGERAIL_PROXY_BYPASS`（可选）：不走代理的地址，逗号分隔，如 `.corp.example.com,10.0.0.5`。本机（`localhost`、`127.0.0.1`、`::1`）始终不走代理。
-- 浏览器本身会跟随系统代理，但 PageRail 为域名锁代发的页面请求不会；系统设了代理、网站必须经代理才能访问时，不设置这个变量会出现"页面无法访问"。
+- `PAGERAIL_PROXY`：代理地址，支持 `http://`、`https://`、`socks5://`；需要认证时写成 `http://用户名:密码@主机:端口`（socks5 不支持带用户名密码）。真实的用户名和密码只由 PageRail 交给代理，不会交给浏览器。
+- `PAGERAIL_PROXY_BYPASS`（可选）：不走代理的地址，逗号分隔，如 `.corp.example.com,10.0.0.5`；支持主机名、IP、`.后缀` 和 `主机:端口`，不支持网段（如 `10.0.0.0/8`）。本机（`localhost`、`127.0.0.1`、`::1`）始终不走代理。
+- **需要代理才能上网时，必须设置 `PAGERAIL_PROXY`**：执行、试跑和录制不跟随系统代理（`login` 仍会跟随），不设置会出现"页面无法访问"。代理不可用时调用失败，不会改成直连。
 - 地址写错时不会悄悄改成直连：MCP 服务启动时、命令打开浏览器前就会报错并说明原因。
+
+依赖 WebRTC 或 WebTransport 的网站（如视频会议、部分实时协作功能）不可用：这两种连接可以绕开域名限制，PageRail 会禁止它们。普通 WebSocket 可以使用。
 
 每个 rail 是一个 tool。同一个 rail 要做很多次时（比如按表格逐行录入），Agent 可以把多组参数放进 `_items` 一次提交，
 PageRail 按顺序逐条执行，每一条的规则和单独调用完全一样；遇到执行失败、登录失效或结果不明会整批停下，不会接着往下做。
@@ -255,6 +266,7 @@ pagerail deny K7Q2M9XD      # 拒绝
 ```bash
 npm run test:unit  # 只跑单元测试（不启动浏览器）
 npm test            # 单元测试 + Executor / 录制器组件测试（本地夹具站点，无需 Docker）
+npx vitest run test/redteam  # 红队测试：外泄途径、代理、审批窗口（也包含在 npm test 里；Edge 没安装时跳过对应部分）
 npm run test:wp     # 对 Docker WordPress 的端到端测试（含录制→回放），用 wp-cli 直接查库判定结果
 ```
 

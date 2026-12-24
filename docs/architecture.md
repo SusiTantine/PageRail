@@ -211,6 +211,8 @@ interface Gateway {
 |---|---|
 | `id` | 8 位 Crockford Base32 随机串；CLI 输入不区分大小写，`I`/`L` 视为 `1`、`O` 视为 `0` |
 | `rail`, `params_hash` | 绑定具体调用：换参数就不能用（`params_hash` 不含 `_approval_id`） |
+| `rail_hash` | 绑定编译后的 rail 内容和站点信息：批准之后 rail 变了就不能用 |
+| `sealed`, `sensitive` | 敏感参数原值的密文（AES-256-GCM）与字段名；离开 pending 时删除密文。没有可用密钥时不保存 |
 | `params_preview` | 给用户看的参数（`x-sensitive` 字段脱敏） |
 | `reasons` | `["destructive"]` / `["collision"]` / 两者 |
 | `waived_call_ids` | 批准时确认豁免的冲突对象 |
@@ -222,7 +224,7 @@ interface Gateway {
      Agent 在用户做决定前带 `_approval_id` 重试，返回同一条待审批项和同样的提示。
   2. 一批做完后，Agent 在后台运行 `pagerail review`。它不经过 MCP，因此不受 MCP 请求超时限制，会一直等到用户提交或关闭窗口（审批过期前）。
      PageRail 在用户电脑上打开**一个**审批窗口（独立的有头浏览器，与执行是否无头无关），
-     顶部是按原因的统计，下面逐条列出所有待审批项：rail、原因、参数（`x-sensitive` 字段脱敏，取值以纯文本显示）、冲突对象的**实时**状态与结果。
+     顶部是按原因的统计，下面逐条列出所有待审批项：rail、原因、参数（取值以纯文本显示，不可见字符、首尾和连续的空格会标出来；`x-sensitive` 字段默认隐藏，用户真实点击后才解密显示）、冲突对象的**实时**状态与结果。
      每条可选"同意 / 拒绝 / 暂不处理"（默认暂不处理），另有"全部同意 / 全部拒绝"，最后点"提交"。
   3. 只有用户真实的点击（`isTrusted`）才记录选择和提交，页面脚本触发的点击无效；页面是本地内容（不访问网络），浏览器由 PageRail 启动、不开放远程调试端口。
   4. 提交时逐条处理：拒绝 → `denied`；同意 → 重新读取冲突对象，与显示时相同则把显示过的冲突对象写入 `waived_call_ids` 并 `approved`，
@@ -235,7 +237,7 @@ interface Gateway {
      以前的 `pagerail approve` 已删除：它靠"是否在交互式终端"判断是不是人在操作，而带 shell 的 Agent 可以伪造终端（伪终端、`script` 等），见 [威胁模型](threat-model.md)。
   8. 仓库中的 `skills/pagerail/SKILL.md` 是给 Agent 的使用约定：遇到待审批继续处理其余操作，一批做完后在后台运行 `pagerail review`，按结果重试，不替用户审批。
 - **`pagerail deny`**：在终端里拒绝一条待审批项。没有对应的终端批准命令，批准只能在审批窗口里点击。
-- **使用审批**：Agent 带 `_approval_id` 重试，须满足存在、`approved`、`rail` 与 `params_hash` 相同、未过期。入队前只读检查；入队事务内再次检查并核销为 `used`（单次有效）。
+- **使用审批**：Agent 带 `_approval_id` 重试，须满足存在、`approved`、`rail`、`params_hash` 与 `rail_hash` 相同、未过期，否则返回 `APPROVAL_INVALID`。入队前只读检查；入队事务内再次检查并核销为 `used`（单次有效）。
 - **退回审批**：使用该审批的调用最终为 `abandoned` 或 `failed_none`（确定没做成、也没有副作用）时，在同一事务内把审批从 `used` 退回 `approved`（未过期的前提下）。
 - **拒绝冷却**：拒绝（窗口中的"拒绝"或 `pagerail deny`）之后 10 分钟内，同一 `rail + params_hash` 的调用直接返回 `APPROVAL_DENIED`，不再生成新的待审批项。
 - **为什么 Agent 不能自己批准**：MCP 服务不暴露任何审批相关的 tool；`pagerail review` 只打开窗口、输出状态，本身不能批准。审批只能由用户在审批窗口中点击写入；没有任何命令能自行批准。
@@ -266,7 +268,7 @@ Executor 自己在每一步之间检查截止时间；Gateway 另设一道硬超
 ```json
 {"ts":"…","call_id":"c_01J…","rail":"wp_create_draft","origin":"mcp","params_hash":"…",
  "params":{"title":"…"},"status":"SUCCEEDED","code":null,"side_effect":"committed",
- "approval_id":null,"duration_ms":4210,"steps_done":3,"blocked_requests":2,"trace":null}
+ "approval_id":null,"duration_ms":4210,"steps_done":3,"blocked_requests":["https://cdn.example.com"],"trace":null}
 ```
 
 `x-sensitive: true` 的参数在审计日志中记为 `"***"`。
@@ -338,22 +340,29 @@ interface ExecResult {
 - profile 配置 `~/.pagerail/profiles/wp_admin.yaml` 声明 `origin`、`locale`、`login_url_pattern`（如 `/wp-login\.php`）。
 - 每一步执行后检查当前 URL，匹配 `login_url_pattern` 即判定 `AUTH_EXPIRED` 并停止。**PageRail 从不自动输入账号密码**。
 
-**域名锁**（三层，均已用本地双源夹具实测）
+**域名锁**：浏览器内的请求拦截（`domain-lock.ts`，第 1–3 层）加网络出口的过滤代理（`filter-proxy.ts`，第 4 层），由 `openLockedContext`（`locked-context.ts`）一起装好；执行、试跑和录制都用它。
 
-| 层 | 机制 | 覆盖 | 时机 |
+| 层 | 机制 | 覆盖 | 作用 |
 |---|---|---|---|
-| 1. 拦截 | `context.route('**/*')`：origin 不在 `allowed_origins` 中 → `route.abort('blockedbyclient')` | 直接请求、子资源 | 事前阻止 |
-| 2. 重定向预检 | 对白名单内的**导航请求**，用 `route.fetch({ maxRedirects: 0 })` 代为发出，读取 3xx 响应的 `Location`：指向白名单外 → abort；否则 `route.fulfill({ response })` | 单跳重定向 | 事前阻止 |
-| 3. 检测 | `context.on('request')`（重定向产生的新请求可由 `request.redirectedFrom()` 识别）+ 主框架 `framenavigated` | 多跳重定向链 | 事后发现 |
+| 1. 拦截 | `context.route('**/*')`：origin 不在 `allowed_origins` 中 → `route.abort('blockedbyclient')` | 直接请求、子资源 | 事前阻止并记录 |
+| 2. 重定向预检 | 对白名单内的**导航请求**，用 `route.fetch({ maxRedirects: 0 })` 代为发出，读取 3xx 响应的 `Location`：指向白名单外 → abort；否则 `route.fulfill({ response })` | 导航的单跳重定向 | 事前阻止并记录 |
+| 3. 检测 | `context.on('request')`（重定向产生的新请求可由 `request.redirectedFrom()` 识别）+ 主框架 `framenavigated` | 多跳重定向链 | 报告 `DOMAIN_BLOCKED`；请求本身由第 4 层拦下。万一收到了白名单外的响应，调用也停止 |
+| 4. 过滤代理 | 每个 context 一个本机代理，只放行 `allowed_origins` 的主机和端口 | 浏览器的全部 TCP 连接，包括前三层看不到的：子资源重定向、Worker 的 WebSocket、SharedWorker | 事前阻止，记入 `blocked_requests`，不中断调用 |
 
-- 实测确认：响应为重定向时，route handler **只对第一个 URL 调用**；浏览器跟随重定向发出的后续请求不经过 route。
-  因此不加第 2 层时，"白名单内的地址 302 到白名单外"这一跳会被真实发出。
-- 第 2 层只能看到它代为发出的那一跳。若重定向指向白名单内（如 A → A2），把 302 交还浏览器后，A2 的后续重定向同样不经过 route。
-  所以 **A → A2 → B 这种多跳链只能由第 3 层发现，被发现时请求已经发出**：主框架 → 立即以 `DOMAIN_BLOCKED` 失败并关闭 context；子资源 → 记录 origin。
+- 实测确认：响应为重定向时，route handler **只对第一个 URL 调用**；浏览器跟随重定向发出的后续请求不经过 route。SharedWorker 的请求也不经过 route。
+- 第 2 层只能看到它代为发出的那一跳。**A → A2 → B 这种多跳链**由第 4 层在 B 收到请求之前拦下，由第 3 层报告：主框架 → `DOMAIN_BLOCKED`；子资源 → 只记录。
+- **过滤代理**（基于 `proxy-chain`）：绑定 127.0.0.1 随机端口，每个 context 一个随机密码，随 context 关闭；默认拒绝。HTTPS 只看得到主机和端口，不解密、不缓冲。
+  - 浏览器自身的代理设成一个不可用的地址，忘了给 context 配代理时什么都连不上；代理退出或认证失败时也一样，不会退回直连。本机地址同样走代理（`<-loopback>`）。
+  - 打开页面后先访问一次代理自己应答的地址（`SIGN_IN_URL`），让浏览器记住密码；否则第一个连接恰好是 WebSocket 或带请求体的请求时会失败。
+  - Playwright 会把代理密码复制成通用的 HTTP 凭据，发给任何返回 401 的网站，并写进 trace。`proxied-context.ts` 的 `confinePassword` 把它限定到上面那个地址，并设为不可枚举；Playwright 内部结构变化时直接报错，不带着风险继续。
+- **WebRTC** 的 UDP 不走代理：启动参数 `disable_non_proxied_udp` 禁止它，页面和 iframe 里的 `RTCPeerConnection` 也被移除。WebTransport 走 QUIC，在代理后面无法连接。
 - 实测确认第 2 层不改变正常行为：POST 表单的请求体、302 跳转、`Set-Cookie`、后续请求携带的 cookie 都与不拦截时一致，每个请求只发出一次。
 - 第 2 层只用于导航请求：`route.fetch` 会把响应完整读入内存，不适合流式响应和大文件。
-- 第 2 层的请求由 PageRail 进程发出，不跟随系统代理（浏览器自己的请求会跟随）。需要代理时用环境变量 `PAGERAIL_PROXY`（可选 `PAGERAIL_PROXY_BYPASS`）配置，
-  由 `src/browser/proxy.ts` 在启动浏览器时传入，浏览器与第 2 层就都经过同一个代理；本机地址始终不走代理。录制、执行与试跑、`login` 都使用它。
+- 用户的代理 `PAGERAIL_PROXY`（可选 `PAGERAIL_PROXY_BYPASS`，见 `proxy.ts`）只用于过滤代理到网站这一段；这一段里本机地址不走用户代理。系统代理不会被使用。
+- `login` 没有域名锁和过滤代理：登录常常要跳转到别的网站，且全程由人操作。它的浏览器直接使用 `PAGERAIL_PROXY`；
+  带用户名密码时改经中转代理（`startRelayProxy`），不限制域名，仍遵守 `PAGERAIL_PROXY_BYPASS`，上游不可用时报错，不退回直连。
+- **真实的上游凭据只有 `proxy.ts` 和 `filter-proxy.ts` 能读到**：`proxyFromEnv` 只返回地址、绕过列表和"是否需要密码"；浏览器进程的环境变量里也没有 `PAGERAIL_PROXY` 和 `PAGERAIL_STATE_KEY`。
+  `test/redteam/credentials.test.ts` 检查每个启动浏览器的入口传给 Playwright 的参数；新增入口而没有加进测试时，它会失败。
 - 主框架被第一层拦截 → `DOMAIN_BLOCKED`；子资源（外部字体、头像等）被拦截只记录、不失败。
 - `context.routeWebSocket` 关闭非白名单的 WebSocket（只作用于调用之后新建的连接，因此在打开页面前注册）。
 - 新弹出的页面（popup / `target=_blank`）属于同一 context，同样受上述约束，并直接关闭、记录。
@@ -367,7 +376,7 @@ interface ExecResult {
 - 参数值以**字面量**传入（`fill(value)`、`getByRole(..., { name: value, exact: true })`），不拼接进 CSS/XPath 字符串，因此不存在引号转义问题。
 - 步骤默认超时 10 秒，可在步骤上覆盖；没有任何固定 `sleep`。
 - 页面对话框（`alert` / `confirm` / `prompt` / `beforeunload`）只按当前步骤的 `dialog` 声明回答（rail-spec.md 3.2）。没有声明、类型或提示文字对不上、同一步出现第二个对话框时，**不回答它**，立即以 `DIALOG_UNEXPECTED` 停止（未回答的对话框会阻塞页面，因此不等步骤超时）；声明了却在步骤超时前没有出现，为 `ASSERTION_FAILED`。错误信息不包含对话框的文字。
-- 补充步骤（`added: true`，rail-spec.md 3.4）：从这一步开始到下一个非补充步骤开始，域名锁的路由同时拦截写请求（GET / HEAD / OPTIONS 以外的方法），在发出前中止，调用以 `WRITE_BLOCKED` 失败；错误信息只含请求方法，不含 URL。
+- 补充步骤（`added: true`，rail-spec.md 3.4）：从这一步开始到下一个非补充步骤开始，域名锁的路由同时拦截写请求（GET / HEAD / OPTIONS 以外的方法），在发出前中止，调用以 `WRITE_BLOCKED` 失败；错误信息只含请求方法，不含 URL。WebSocket 消息和 SharedWorker 的请求不在检查范围内（见 [威胁模型](threat-model.md) 第 9 节）。
 - `custom` 是保留字段：当前没有注册任何自定义动作，使用它的 rail 在静态检查 R15 处被拒绝（rail-spec.md 3.1）。
 
 **断言**
@@ -462,7 +471,7 @@ PageRail 本身不调用 LLM；执行路径同样不调用 LLM。录制器负责
 
 `--site` 取站点表中的站点：录制的网站、默认起始页面（站点入口地址）和 rail 名前缀都由它决定；站点表里还没有时先用 `pagerail site put` 登记。
 
-**录制环境与执行环境一致**：同样的视口（1280×800）、同样的三层域名锁、弹出窗口直接关闭。
+**录制环境与执行环境一致**：同样的视口（1280×800）、同样的域名锁与过滤代理、弹出窗口直接关闭。
 
 **对话框不被干涉**：录制器给页面挂一个不作回答的对话框监听（否则 Playwright 会自动取消），对话框照常显示，由作者自己选择；
 录制器通过 CDP 的 `Page.javascriptDialogClosed` 读取作者的选择（确定 / 取消，prompt 的输入），记在该步骤上，并在 rail 草稿中生成对应的 `dialog` 声明。
@@ -577,7 +586,7 @@ Playwright 的代码生成器中读出这两份清单并与之比对，Playwrigh
 | D12 | E | 录制推断的下限只能收紧：基线草稿在最后一个 commit 步骤上推断出的成功证据（response / url_matches / text）不能去掉；`url_matches` 模式不能宽泛到网站上随便一个地址都满足；幂等时间窗不能短于默认的 10 分钟（幂等键是参数的函数，任何写法都不比默认的"全部参数"宽松） |
 
 **补充步骤**：录制漏掉的少量步骤，Agent 可以在作者同意后补充（AGENT.md 要求先在对话里申请，PageRail 无法核实这一点）。它们受三道约束：
-静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截一切写请求（`WRITE_BLOCKED`，试跑和正式调用都生效）；
+静态检查 R21 限定动作种类和数量，并禁止 commit 和 `dialog`；Executor 在补充步骤期间拦截页面、iframe 和普通 Worker 的 HTTP 写请求（`WRITE_BLOCKED`，试跑和正式调用都生效；不覆盖 WebSocket 和 SharedWorker）；
 含补充步骤的草稿必须在当前版本上试跑成功过，`draft accept` 才会启用。
 
 参数取值的还原：把模板串转成正则（已知参数代入其值，未知参数为捕获组；`goto` 中按 URL 编码比较），与录制到的字符串匹配；
@@ -698,10 +707,13 @@ interface BatchResult {
 |---|---|
 | `calls` | call_id, rail, key_hash（read 为 NULL）, params_hash, state, code, side_effect, data_json, approval_id, owner, lease_until, enqueued_at, started_at, ended_at, origin |
 | `executor_lock` | id（恒为 1）, owner, call_id, lease_until |
-| `approvals` | id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, waived_call_ids, status, created_at, decided_at, expires_at, used_by |
+| `approvals` | id, rail, params_hash, key_hash, window_ms, params_preview, reasons, conflict_call_id, waived_call_ids, status, created_at, decided_at, expires_at, used_by, rail_hash, sealed, sensitive |
+| `meta` | 目前只有 `hash_key_id`：计算哈希所用密钥的标识 |
 | `rate_events` | rail, at, code |
 
 `approvals` 记录 `key_hash` 与 `window_ms`，是为了让审批窗口（`pagerail review`）能独立算出冲突对象的**实时**状态，而不必重新编译 rail。
+
+`params_hash` 和 `key_hash` 是带本机密钥的 HMAC-SHA-256（前缀 `h1:`，`local/local-key.ts`），避免从日志或数据库枚举出敏感参数。旧的裸哈希在启动时原地转换；密钥丢失或与 `hash_key_id` 不符时返回 `CONFIG_INVALID`，不执行。
 
 所有涉及判断后写入的操作都使用 `db.transaction(...).immediate()`（即 `BEGIN IMMEDIATE`）。
 better-sqlite3 的事务函数必须是同步的，因此事务内只做数据库读写，不做任何 `await`；默认忙等待超时 5 秒。
@@ -741,13 +753,15 @@ PageRail/
     gateway/     gateway.ts（限流、幂等碰撞、审批、排队、执行）  params.ts（参数校验）  batch.ts  result.ts（调用信封）
                  audit.ts  ids.ts
     executor/    executor.ts  expect.ts  extract.ts
-    browser/     launch.ts（唯一启动 Chromium 处）  domain-lock.ts  locator.ts  proxy.ts
+    browser/     launch.ts（唯一启动 Chromium 处）  locked-context.ts（执行、试跑、录制用的 context）
+                 proxied-context.ts（经本机代理的 context，login 也用）
+                 domain-lock.ts（请求拦截）  filter-proxy.ts（过滤代理与中转代理）  proxy.ts（用户的代理）  locator.ts
     store/       db.ts（SQLite 表结构）  store.ts（审批、队列、租约、执行锁）
     confirm/     只认真实点击的确认窗口：approval-window.ts（pagerail review）  rail-confirm.ts（启用 rail）
                  trial-confirm.ts（试跑前确认）  browser-confirm.ts（共用的可信点击判定）
     recorder/    record.ts（录制会话）  events.ts（事件解析与证据归属）  types.ts（录制数据）  inject.ts  pw-locator.ts
                  build.ts（基线草稿）  to-yaml.ts  ground.ts（D1–D12）  bundle.ts  draft.ts  trial.ts  accept.ts（启用：检查、审阅内容、确认后写入）
-    local/       本机状态：paths.ts  profiles.ts  auth-state.ts（登录态加密保存与读取）  login.ts  uploads.ts（上传目录）
+    local/       本机状态：paths.ts  profiles.ts  auth-state.ts（登录态加密保存与读取）  local-key.ts（本机密钥与加解密）  login.ts  uploads.ts（上传目录）
     mcp/         server.ts
     cli/         index.ts  record-commands.ts  args.ts
     runtime.ts   组装 Store / Gateway / Executor
@@ -759,7 +773,7 @@ PageRail/
   skills/pagerail/   给 Agent 的使用说明
   experiments/injection/   注入对比实验
   test/
-    unit/  component/（含夹具站点 fixture-site.ts）  integration/
+    unit/  component/（含夹具站点 fixture-site.ts）  redteam/（攻击者视角的测试）  integration/
   docs/
 ```
 

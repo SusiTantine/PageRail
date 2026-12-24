@@ -32,6 +32,10 @@ const RAILS = new Map(
     mkRail('demo_short', 'write', { idempotency: { key: ['{{title}}'], window: '1s' } }),
     mkRail('demo_delete', 'destructive'),
     mkRail('demo_read', 'read'),
+    mkRail('demo_delete_keyed', 'destructive', {
+      idempotency: { key: ['{{title}}'], window: '10m' },
+      params: { type: 'object', required: ['title', 'note'], properties: { title: { type: 'string', maxLength: 50 }, note: { type: 'string', maxLength: 50 } } },
+    }),
     mkRail('demo_limited', 'read', { rate_limit: { max: 2, per: '1m' } }),
     mkRail('demo_upload', 'write', { steps: [{ goto: '/x' }, { upload: { label: 'File' }, files: ['{{title}}'], commit: true }, saveStep] }),
     mkRail('demo_quick', 'read', { timeouts: { step: '1s', call: '1s' } }),
@@ -236,6 +240,24 @@ describe('collisions and approvals', () => {
   });
 
   it('a denial puts the same operation on cooldown', async () => {
+  it('a new approval lists every reason, also those an earlier approval had covered', async () => {
+    // two deletes that count as the same operation (same key), approved together, then retried one by one
+    const { call, approve } = setup();
+    const [a, b] = [{ title: 'k', note: '1' }, { title: 'k', note: '2' }];
+    const askA = await call('demo_delete_keyed', a);
+    const askB = await call('demo_delete_keyed', b);
+    approve(askA.approval?.id as string);
+    approve(askB.approval?.id as string);
+    const doneA = await call('demo_delete_keyed', { ...a, _approval_id: askA.approval?.id });
+    expect(doneA.ok).toBe(true);
+    const again = await call('demo_delete_keyed', { ...b, _approval_id: askB.approval?.id });
+    expect(again.approval?.reasons).toEqual(['destructive', 'collision']);
+    expect(again.approval?.conflict?.call_id).toBe(doneA.call_id);
+    // one more decision is enough
+    approve(again.approval?.id as string);
+    expect((await call('demo_delete_keyed', { ...b, _approval_id: again.approval?.id })).ok).toBe(true);
+  });
+
     const { call, store } = setup();
     const r = await call('demo_delete', { title: 'no' });
     expect(store.deny(r.approval?.id as string, Date.now())).toBe(true);

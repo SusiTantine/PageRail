@@ -176,15 +176,13 @@ export class Store {
       const waivedReasons = new Set<string>(approval ? (JSON.parse(approval.reasons) as string[]) : []);
       const waivedCalls = new Set<string>(approval ? (JSON.parse(approval.waived_call_ids) as string[]) : []);
 
-      const reasons: ApprovalReason[] = [];
-      let conflict: CallRow | null = null;
-      if (a.risk === 'destructive' && !waivedReasons.has('destructive')) reasons.push('destructive');
-      if (a.keyHash) {
-        const collisions = this.findCollisions(a.rail, a.keyHash, a.windowMs, a.now).filter((c) => !waivedCalls.has(c.call_id));
-        if (collisions.length) {
-          reasons.push('collision');
-          conflict = collisions[0] ?? null;
-        }
+      const destructive = a.risk === 'destructive';
+      const collisions = a.keyHash ? this.findCollisions(a.rail, a.keyHash, a.windowMs, a.now) : [];
+      const unseen = collisions.find((c) => !waivedCalls.has(c.call_id));
+      if ((destructive && !waivedReasons.has('destructive')) || unseen) {
+        // a new approval replaces the given one, which it does not build on: it needs every reason, not only the new one
+        const reasons: ApprovalReason[] = [...(destructive ? ['destructive' as const] : []), ...(collisions.length ? ['collision' as const] : [])];
+        return { kind: 'needs_approval', reasons, conflict: unseen ?? collisions[0] ?? null };
       }
       if (reasons.length) return { kind: 'needs_approval', reasons, conflict };
 

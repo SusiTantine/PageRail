@@ -157,6 +157,31 @@ describe('batch approval review', () => {
     expect(store.getApproval(id)).toMatchObject({ status: 'approved', waived_call_ids: '[]' });
   });
 
+  it('shows a duplicate that appeared after the approval was asked for: nothing is waived unseen', async () => {
+    const { store, call, review, item, choose } = setup();
+    // the same destructive call twice: the first one's approval is granted, the second is asked for before it runs
+    const first = (await call('demo_delete', { title: 'order-1' })).approval?.id as string;
+    expect(store.approve(first, [], Date.now())).toBe(true);
+    const asked = await call('demo_delete', { title: 'order-1' });
+    const second = asked.approval?.id as string;
+    expect(asked.approval?.reasons).toEqual(['destructive']);
+    const done = await call('demo_delete', { title: 'order-1', _approval_id: first });
+    expect(done.status).toBe('SUCCEEDED');
+
+    const round = review();
+    const p = await round.page();
+    expect(await p.locator('#summary').textContent()).toBe('共 1 项待审批：破坏性操作 1 项，重复操作 1 项');
+    const text = await item(p, second).textContent();
+    expect(text).toContain('破坏性操作');
+    expect(text).toContain('重复操作');
+    expect(text).toContain('已成功');
+    expect(text).toContain(done.call_id);
+    await choose(p, second, '同意');
+    await p.locator('#submit').click();
+    await round.result;
+    expect(JSON.parse(store.getApproval(second)?.waived_call_ids ?? '[]')).toEqual([done.call_id]);
+  });
+
   it('closing the window decides nothing', async () => {
     const { store, call, review } = setup();
     const id = (await call('demo_delete', { title: 'z' })).approval?.id as string;

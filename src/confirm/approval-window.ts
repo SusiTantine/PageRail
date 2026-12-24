@@ -224,9 +224,10 @@ export async function reviewApprovals(store: Store, opts: ReviewOptions = {}): P
       if (!rows.length) break;
       const counts = new Map<string, number>();
       const items = rows.map((a) => {
-        const reasons = JSON.parse(a.reasons) as string[];
-        for (const r of reasons) counts.set(r, (counts.get(r) ?? 0) + 1);
         const conflicts = store.liveConflicts(a, now);
+        // approving waives these conflicts, so they are shown even when they came up after the approval was asked for
+        const reasons = [...new Set([...(JSON.parse(a.reasons) as string[]), ...(conflicts.length ? ['collision'] : [])])];
+        for (const r of reasons) counts.set(r, (counts.get(r) ?? 0) + 1);
         const values = originals(a);
         const hidden = new Set(a.sensitive ? (JSON.parse(a.sensitive) as string[]) : []);
         seen.set(a.id, conflicts.map((c) => c.call_id).sort());
